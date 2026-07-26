@@ -1,0 +1,245 @@
+import Foundation
+
+/// Gemini Live adapter for the existing realtime conversation boundary.
+/// Gemini accepts 16 kHz PCM input and returns 24 kHz PCM output; the local
+/// audio engine already uses 24 kHz output, so only the upload path is
+/// resampled here.
+public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
+    public var events: AsyncStream<RealtimeEvent> { eventStream }
+    private var eventStream: AsyncStream<RealtimeEvent>
+    private var continuation: AsyncStream<RealtimeEvent>.Continuation
+    private let credentials: ProviderCredentialProvider
+    private let session: URLSession
+    private let logger: Logger
+    private var socket: URLSessionWebSocketTask?
+    private var receiver: Task<Void, Never>?
+    private var connectionID = UUID()
+    private var sessionConfigured = false
+    private var connectionError: AppError?
+    private var toolNames = [String: String]()
+
+    public init(credentials: ProviderCredentialProvider, session: URLSession = .shared, logger: Logger = RedactingLogger()) {
+        var continuation: AsyncStream<RealtimeEvent>.Continuation!
+        eventStream = AsyncStream { continuation = $0 }
+        self.continuation = continuation
+        self.credentials = credentials
+        self.session = session
+        self.logger = logger
+    }
+
+    deinit {
+        receiver?.cancel()
+        socket?.cancel(with: .goingAway, reason: nil)
+        continuation.finish()
+    }
+
+    public func connect(configuration: RealtimeConfiguration) async throws {
+        await disconnect()
+        var continuation: AsyncStream<RealtimeEvent>.Continuation!
+        eventStream = AsyncStream { continuation = $0 }
+        self.continuation = continuation
+        let id = UUID()
+        connectionID = id
+        guard let key = try credentials.apiKey(for: .gemini), !key.isEmpty else { throw AppError.authentication }
+        var components = URLComponents(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
+        components.queryItems = [URLQueryItem(name: "key", value: key)]
+        let task = session.webSocketTask(with: components.url!)
+        socket = task
+        task.resume()
+        sessionConfigured = false
+        connectionError = nil
+        receiver = Task { [weak self] in await self?.receiveLoop(socket: task, connectionID: id, continuation: continuation) }
+        do {
+            try await send(setup(configuration))
+            try await waitForSetup(connectionID: id)
+            logger.info("gemini.live.connected", metadata: ["model": configuration.model])
+            continuation.yield(.connected)
+        } catch {
+            await disconnect(connectionID: id)
+            throw error
+        }
+    }
+
+    public func appendAudio(_ data: Data) async throws {
+        guard data.count <= 15 * 1_024 * 1_024 else { throw AppError.audio("Audio chunk exceeds Gemini Live limit.") }
+        let downsampled = Self.downsample24kTo16k(data)
+        try await send(["realtimeInput": ["audio": ["data": downsampled.base64EncodedString(), "mimeType": "audio/pcm;rate=16000"]]])
+    }
+
+    public func sendText(_ text: String) async throws {
+        try await send(["realtimeInput": ["text": text]])
+    }
+
+    public func sendToolOutput(callID: String, output: String) async throws {
+        let result: Any = (try? JSONSerialization.jsonObject(with: Data(output.utf8))) ?? ["text": output]
+        let name = toolNames[callID] ?? "tool_result"
+        try await send(["toolResponse": ["functionResponses": [["id": callID, "name": name, "response": ["result": result]]]]])
+    }
+
+    /// Gemini Live automatically begins the next turn after realtime input or
+    /// a tool response. This method intentionally remains a no-op for protocol
+    /// compatibility with the OpenAI adapter.
+    public func requestResponse() async throws {}
+
+    public func interrupt() async {
+        // The Live API performs server-side barge-in. The coordinator stops
+        // local playback on a meaningful input transcript, while this adapter
+        // avoids sending an invalid response.cancel message to Gemini.
+    }
+
+    public func disconnect() async {
+        connectionID = UUID()
+        receiver?.cancel(); receiver = nil
+        socket?.cancel(with: .normalClosure, reason: nil); socket = nil
+        sessionConfigured = false; connectionError = nil; toolNames.removeAll()
+        let oldContinuation = continuation
+        oldContinuation.finish()
+        logger.info("gemini.live.disconnected", metadata: [:])
+    }
+
+    private func disconnect(connectionID id: UUID) async {
+        guard connectionID == id else { return }
+        await disconnect()
+    }
+
+    private func receiveLoop(socket: URLSessionWebSocketTask, connectionID id: UUID, continuation: AsyncStream<RealtimeEvent>.Continuation) async {
+        do {
+            while !Task.isCancelled {
+                let message = try await socket.receive()
+                switch message {
+                case let .string(text): handle(text, connectionID: id, continuation: continuation)
+                case let .data(data): handle(String(data: data, encoding: .utf8) ?? "", connectionID: id, continuation: continuation)
+                @unknown default: continuation.yield(.error(.malformedResponse("Unknown Gemini Live message.")))
+                }
+            }
+        } catch {
+            if !Task.isCancelled, connectionID == id {
+                let classified = classify(error)
+                connectionError = classified
+                continuation.yield(.error(classified))
+            }
+        }
+    }
+
+    private func handle(_ text: String, connectionID id: UUID, continuation: AsyncStream<RealtimeEvent>.Continuation) {
+        guard connectionID == id else { return }
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else {
+            continuation.yield(.error(.malformedResponse("Gemini Live returned invalid JSON.")))
+            return
+        }
+        if object["setupComplete"] != nil {
+            sessionConfigured = true
+            continuation.yield(.sessionUpdated)
+            return
+        }
+        if let error = object["error"] as? [String: Any] {
+            let message = error["message"] as? String ?? "Gemini Live request failed."
+            let appError: AppError = message.lowercased().contains("401") || message.lowercased().contains("403") ? .authentication : .realtimeTransport(message)
+            connectionError = appError
+            continuation.yield(.error(appError))
+            return
+        }
+        if let toolCall = object["toolCall"] as? [String: Any], let functionCalls = toolCall["functionCalls"] as? [[String: Any]] {
+            for call in functionCalls {
+                guard let id = call["id"] as? String, let name = call["name"] as? String, let tool = ToolName(rawValue: name) else { continue }
+                toolNames[id] = name
+                let arguments = (call["args"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                continuation.yield(.toolCall(ToolCall(id: id, name: tool, argumentsJSON: arguments)))
+            }
+        }
+        guard let content = object["serverContent"] as? [String: Any] else { return }
+        if let modelTurn = content["modelTurn"] as? [String: Any], let parts = modelTurn["parts"] as? [[String: Any]] {
+            for part in parts {
+                if let inline = part["inlineData"] as? [String: Any], let encoded = inline["data"] as? String, let audio = Data(base64Encoded: encoded) {
+                    continuation.yield(.outputAudio(audio))
+                }
+                if let text = part["text"] as? String { continuation.yield(.outputTranscriptDelta(text)) }
+            }
+        }
+        if let input = content["inputTranscription"] as? [String: Any], let transcript = input["text"] as? String {
+            continuation.yield(.inputSpeechStarted)
+            continuation.yield(.inputTranscriptDelta(transcript))
+            continuation.yield(.inputSpeechStopped)
+            continuation.yield(.inputTranscriptCompleted(transcript))
+        }
+        if let output = content["outputTranscription"] as? [String: Any], let transcript = output["text"] as? String {
+            continuation.yield(.outputTranscriptDelta(transcript))
+        }
+        if content["interrupted"] as? Bool == true { continuation.yield(.inputSpeechStarted) }
+        if content["turnComplete"] as? Bool == true { continuation.yield(.responseDone) }
+    }
+
+    private func send(_ object: [String: Any]) async throws {
+        guard let socket else { throw AppError.realtimeTransport("Gemini Live is not connected.") }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        guard let text = String(data: data, encoding: .utf8) else { throw AppError.malformedResponse("Could not encode Gemini Live event.") }
+        try await socket.send(.string(text))
+    }
+
+    private func waitForSetup(connectionID id: UUID) async throws {
+        for _ in 0..<100 {
+            guard connectionID == id else { throw AppError.cancellation }
+            if sessionConfigured { return }
+            if let connectionError { throw connectionError }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw AppError.realtimeTransport("Gemini Live setup timed out after 10 seconds.")
+    }
+
+    private func setup(_ configuration: RealtimeConfiguration) -> [String: Any] {
+        let tools = configuration.tools.map { definition -> [String: Any] in
+            let properties = Dictionary(uniqueKeysWithValues: definition.parameters.map { parameter in
+                (parameter.name, ["type": parameter.type.rawValue.uppercased(), "description": parameter.description] as [String: Any])
+            })
+            return ["name": definition.name.rawValue, "description": definition.description, "parameters": ["type": "OBJECT", "properties": properties, "required": definition.parameters.filter(\.required).map(\.name)]]
+        }
+        var setup: [String: Any] = [
+            "model": "models/\(configuration.model)",
+            // The Live API keeps audio transcription configuration on the
+            // setup object.  It is not part of GenerationConfig (putting it
+            // there makes otherwise valid sessions fail setup).
+            "generationConfig": ["responseModalities": ["AUDIO"]],
+            "inputAudioTranscription": [:],
+            "outputAudioTranscription": [:],
+            // Keep the server VAD tolerant of natural pauses.  This avoids
+            // turning a brief breath or room sound into a separate turn while
+            // retaining Gemini's automatic barge-in behavior.
+            "realtimeInputConfig": [
+                "automaticActivityDetection": [
+                    "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+                    "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
+                    "prefixPaddingMs": 300,
+                    "silenceDurationMs": 700
+                ]
+            ],
+            "systemInstruction": ["parts": [["text": configuration.instructions]]]
+        ]
+        if !tools.isEmpty { setup["tools"] = [["functionDeclarations": tools]] }
+        return ["setup": setup]
+    }
+
+    private func classify(_ error: Error) -> AppError {
+        let description = error.localizedDescription.lowercased()
+        if description.contains("401") || description.contains("403") { return .authentication }
+        if description.contains("429") { return .rateLimited }
+        return .realtimeTransport(error.localizedDescription)
+    }
+
+    static func downsample24kTo16k(_ data: Data) -> Data {
+        guard data.count >= 6 else { return data }
+        let samples = data.withUnsafeBytes { raw -> [Int16] in
+            let buffer = raw.bindMemory(to: Int16.self)
+            return Array(buffer)
+        }
+        var output = Data(capacity: (samples.count * 2 / 3) * MemoryLayout<Int16>.size)
+        var index = 0
+        while index < samples.count {
+            let first = samples[index]
+            output.append(contentsOf: withUnsafeBytes(of: first.littleEndian) { Array($0) })
+            index += 3
+            if index < samples.count { let second = samples[index]; output.append(contentsOf: withUnsafeBytes(of: second.littleEndian) { Array($0) }) }
+            index += 1
+        }
+        return output
+    }
+}

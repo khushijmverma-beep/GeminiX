@@ -24,12 +24,23 @@ struct SettingsView: View {
                     LaunchAtLoginControl(settings: environment.settings, manager: environment.launchAtLogin)
                 }.padding().tabItem { Label("General", systemImage: "gear") }
                 Form {
-                    SecureField("OpenAI API key", text: $apiKey)
-                    HStack { Text(keyStatus).foregroundStyle(.secondary); Spacer(); Button("Save") { saveKey(environment) }; Button("Test Connection") { keyStatus = "Testing…"; Task { do { try await environment.testOpenAIConnection(); keyStatus = "Connection succeeded" } catch { keyStatus = error.localizedDescription } } }; Button("Delete", role: .destructive) { try? environment.credentials.delete(); apiKey = ""; keyStatus = "Not configured" } }
-                    HStack { Text(jarvisStatus).foregroundStyle(.secondary); Spacer(); Button("Test Jarvis Voice") { jarvisStatus = "Testing Realtime voice…"; Task { do { let bytes = try await environment.testJarvisVoiceConnection(); jarvisStatus = "Realtime voice succeeded (\(bytes) audio bytes received)" } catch { jarvisStatus = error.localizedDescription } } } }
-                    Divider(); TextField("Realtime model", text: Binding(get: { environment.settings.settings.realtimeModel }, set: { environment.settings.settings.realtimeModel = $0 })); TextField("Fast Responses model", text: Binding(get: { environment.settings.settings.responsesModel }, set: { environment.settings.settings.responsesModel = $0 })); TextField("Reasoning model", text: Binding(get: { environment.settings.settings.reasoningModel }, set: { environment.settings.settings.reasoningModel = $0 }))
-                    Text("Local BYOK mode is for personal development. Your key is stored in Keychain and is never shown after saving.").font(.caption).foregroundStyle(.secondary)
-                }.padding().tabItem { Label("OpenAI", systemImage: "key") }
+                    Picker("Primary provider", selection: Binding(get: { environment.settings.settings.provider }, set: { environment.settings.settings.provider = $0; keyStatus = isConfigured(environment) ? "Configured — restart app to apply provider" : "Not configured" })) {
+                        ForEach(AIProvider.allCases, id: \.self) { provider in Text(provider.displayName).tag(provider) }
+                    }
+                    SecureField("\(environment.settings.settings.provider.displayName) API key", text: $apiKey)
+                    HStack { Text(keyStatus).foregroundStyle(.secondary); Spacer(); Button("Save") { saveKey(environment) }; Button("Test Connection") { keyStatus = "Testing…"; Task { do { try await environment.testSelectedProviderConnection(); keyStatus = "Connection succeeded" } catch { keyStatus = error.localizedDescription } } }; Button("Delete", role: .destructive) { deleteKey(environment) } }
+                    HStack { Text(jarvisStatus).foregroundStyle(.secondary); Spacer(); Button("Test Jarvis Voice") { jarvisStatus = "Testing \(environment.settings.settings.provider.displayName) Live voice…"; Task { do { let bytes = try await environment.testJarvisVoiceConnection(); jarvisStatus = "Live voice succeeded (\(bytes) audio bytes received)" } catch { jarvisStatus = error.localizedDescription } } } }
+                    Divider()
+                    if environment.settings.settings.provider == .gemini {
+                        TextField("Gemini Live model", text: Binding(get: { environment.settings.settings.geminiRealtimeModel }, set: { environment.settings.settings.geminiRealtimeModel = $0 }))
+                        TextField("Gemini text/vision model", text: Binding(get: { environment.settings.settings.geminiResponsesModel }, set: { environment.settings.settings.geminiResponsesModel = $0 }))
+                    } else {
+                        TextField("OpenAI Realtime model", text: Binding(get: { environment.settings.settings.realtimeModel }, set: { environment.settings.settings.realtimeModel = $0 }))
+                        TextField("OpenAI Responses model", text: Binding(get: { environment.settings.settings.responsesModel }, set: { environment.settings.settings.responsesModel = $0 }))
+                        TextField("OpenAI reasoning model", text: Binding(get: { environment.settings.settings.reasoningModel }, set: { environment.settings.settings.reasoningModel = $0 }))
+                    }
+                    Text("Gemini is the default provider. Keys are stored in the macOS Keychain and are never shown after saving. Restart ORISIS after changing provider so its live transport is rebuilt.").font(.caption).foregroundStyle(.secondary)
+                }.padding().tabItem { Label("AI Provider", systemImage: "key") }
                 Form {
                     TextField("Dictation", text: Binding(get: { environment.settings.settings.dictationShortcut }, set: { environment.settings.settings.dictationShortcut = $0 }))
                     TextField("Smart Writing", text: Binding(get: { environment.settings.settings.smartWritingShortcut }, set: { environment.settings.settings.smartWritingShortcut = $0 }))
@@ -44,8 +55,9 @@ struct SettingsView: View {
             }.frame(width: 700, height: 500).onAppear { keyStatus = isConfigured(environment) ? "Configured" : "Not configured" }
         } else { Text("keyboard.wtf could not start its local storage.").padding() }
     }
-    @MainActor private func saveKey(_ environment: AppEnvironment) { do { try environment.credentials.save(apiKey: apiKey); apiKey = ""; keyStatus = "Configured" } catch { keyStatus = "Could not save key" } }
-    @MainActor private func isConfigured(_ environment: AppEnvironment) -> Bool { do { return try environment.credentials.apiKey()?.isEmpty == false } catch { return false } }
+    @MainActor private func saveKey(_ environment: AppEnvironment) { do { try environment.credentials.save(apiKey: apiKey, for: environment.settings.settings.provider); apiKey = ""; keyStatus = "Configured" } catch { keyStatus = "Could not save key" } }
+    @MainActor private func deleteKey(_ environment: AppEnvironment) { do { try environment.credentials.delete(for: environment.settings.settings.provider); apiKey = ""; keyStatus = "Not configured" } catch { keyStatus = "Could not delete key" } }
+    @MainActor private func isConfigured(_ environment: AppEnvironment) -> Bool { do { return try environment.credentials.apiKey(for: environment.settings.settings.provider)?.isEmpty == false } catch { return false } }
 }
 
 private struct DataSettingsView: View {

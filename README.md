@@ -8,8 +8,8 @@ The project started from the Windows keyboard.wtf concept and was rebuilt for ma
 
 - macOS 14 or later
 - Apple silicon Mac (the published build targets arm64)
-- An OpenAI API key supplied by the user
-- Internet access for OpenAI Realtime and Responses requests
+- A Gemini API key supplied by the user (Gemini is the default provider), or an OpenAI API key if OpenAI is selected in Settings
+- Internet access for the selected provider's Live and text requests
 
 The app is not notarized yet. macOS may show an **Open Anyway** warning the first time it is opened. A stable Apple Development signing identity is also not installed for this local release, so a Keychain migration or privacy approval may be shown once after installation.
 
@@ -21,14 +21,14 @@ The app is not notarized yet. macOS may show an **Open Anyway** warning the firs
 2. Click **Download for macOS**.
 3. Open the downloaded ZIP and move `keyboard.wtf.app` to `~/Applications` or `/Applications`.
 4. Open the app. If macOS warns that it cannot verify the developer, choose **Open**, or use **System Settings → Privacy & Security → Open Anyway**.
-5. Open Settings, add your OpenAI API key, and choose **Save** and **Test Connection**.
+5. Open Settings, choose **Gemini** (the default) or **OpenAI**, add the matching API key, then choose **Save** and **Test Connection**.
 6. Approve the requested permissions, then use the ORISIS hotkey.
 
 If `useorisis.vercel.app` does not work, download the same build from [GitHub Releases](https://github.com/khushijmverma-beep/build-OpenAi-week/releases).
 
 ### GitHub Releases
 
-The same build is available from the [GitHub Releases page](https://github.com/khushijmverma-beep/build-OpenAi-week/releases). Download the `ORISIS-macOS-v0.1.7.zip` asset, extract it, and follow the steps above.
+The same build is available from the [GitHub Releases page](https://github.com/khushijmverma-beep/build-OpenAi-week/releases). Download the `ORISIS-macOS-v0.1.8.zip` asset, extract it, and follow the steps above.
 
 For local development, use:
 
@@ -78,12 +78,13 @@ If a permission appears denied after approval, quit the app, enable the entry fo
 
 ## Architecture
 
-`AssistantCoordinator` owns mode state, cancellation, interruption, recovery, confirmation, and tool receipts. `AVAudioCapture` and `AVAudioPlayback` handle microphone and speaker streams. `OnDeviceSpeechRecognizer` powers local Dictation and Smart Writing capture. `OpenAIRealtimeWebSocketClient` handles live Jarvis audio; `OpenAIResponsesService` handles routine text generation and image/screen analysis. `MacActionExecutor` exposes typed, bounded tools backed by AppKit, Accessibility, ScreenCaptureKit, Apple Events, and filesystem-safe services. `SQLiteStore` persists receipts, memories, and workflows; `KeychainCredentialProvider` owns the user credential path.
+`AssistantCoordinator` owns mode state, cancellation, interruption, recovery, confirmation, and tool receipts. `AVAudioCapture` and `AVAudioPlayback` handle microphone and speaker streams. `OnDeviceSpeechRecognizer` powers local Dictation and Smart Writing capture. `GeminiLiveWebSocketClient` is the default low-latency voice transport and `GeminiResponsesService` handles text and vision; OpenAI Realtime and Responses remain available through the provider switch. `MacActionExecutor` exposes typed, bounded tools backed by AppKit, Accessibility, ScreenCaptureKit, Apple Events, and filesystem-safe services. `SQLiteStore` persists receipts, memories, and workflows; `KeychainCredentialProvider` stores separate provider credentials.
 
-## OpenAI and Codex
+## Gemini, OpenAI, and Codex
 
-- **OpenAI Realtime** powers the low-latency live voice conversation.
-- **OpenAI Responses API** powers Smart Writing, ordinary Responses requests, and explicit screen analysis.
+- **Gemini Live API** is the default low-latency live voice conversation, using 16 kHz PCM input, 24 kHz PCM output, native transcription, and typed function calls.
+- **Gemini generateContent** powers Smart Writing, ordinary text requests, and explicit screen analysis by default.
+- **OpenAI Realtime and Responses** remain supported and can be selected in Settings.
 - **GPT-5.6-terra** is retained as a configurable reasoning/escalation model; routine writing uses the configured Responses model.
 - **Codex** was used to inspect the repository, implement the native Mac product, diagnose failures, run the build/test loop, package the app, and verify the release/download workflow.
 
@@ -93,7 +94,7 @@ If a permission appears denied after approval, quit the app, enable the entry fo
 - It is ad-hoc signed and not notarized; macOS approval steps are expected.
 - Accessibility and Screen Recording cannot be granted programmatically and must be approved by the user.
 - Screen clicks depend on the current visible UI and can be affected by browser or website layout changes.
-- OpenAI features require the user’s own API key, network access, and available account quota.
+- Gemini or OpenAI features require the selected provider's own API key, network access, and available account quota.
 - Sending, deleting, purchasing, publishing, and other consequential actions remain confirmation-gated.
 
 ## Support

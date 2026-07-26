@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-public final class KeychainCredentialProvider: CredentialProvider {
+public final class KeychainCredentialProvider: ProviderCredentialProvider {
     private let service = "com.yourname.keyboardwtf"
     private let account = "openai-api-key"
     private let defaults: UserDefaults
@@ -14,38 +14,54 @@ public final class KeychainCredentialProvider: CredentialProvider {
     // normal launches and API calls do not repeatedly trigger that prompt.
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    private var cacheKey: String { "keyboard.wtf.credentials.\(service).\(account)" }
-    private var migrationAttemptedKey: String { "keyboard.wtf.credentials.migration-attempted.\(service).\(account)" }
+    private func account(for provider: AIProvider) -> String { provider == .gemini ? "gemini-api-key" : account }
+    private func cacheKey(for provider: AIProvider) -> String { "keyboard.wtf.credentials.\(service).\(account(for: provider))" }
+    private func migrationAttemptedKey(for provider: AIProvider) -> String { "keyboard.wtf.credentials.migration-attempted.\(service).\(account(for: provider))" }
 
     public func apiKey() throws -> String? {
-        if let environment = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !environment.isEmpty { return environment }
+        try apiKey(for: .openAI)
+    }
+
+    public func apiKey(for provider: AIProvider) throws -> String? {
+        let environmentName = provider == .gemini ? "GEMINI_API_KEY" : "OPENAI_API_KEY"
+        if let environment = ProcessInfo.processInfo.environment[environmentName], !environment.isEmpty { return environment }
         lock.lock(); defer { lock.unlock() }
-        if let cachedAPIKey, !cachedAPIKey.isEmpty { return cachedAPIKey }
+        let cacheKey = cacheKey(for: provider)
+        if provider == .openAI, let cachedAPIKey, !cachedAPIKey.isEmpty { return cachedAPIKey }
         if let cached = defaults.string(forKey: cacheKey), !cached.isEmpty {
-            cachedAPIKey = cached
+            if provider == .openAI { cachedAPIKey = cached }
             return cached
         }
         // Only attempt the legacy Keychain migration once. If the user denied
         // the prompt, subsequent requests fail cleanly instead of prompting on
         // every Realtime/Responses call. Saving a new key resets this marker.
-        guard !defaults.bool(forKey: migrationAttemptedKey) else { return nil }
-        defaults.set(true, forKey: migrationAttemptedKey)
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        let migrationKey = migrationAttemptedKey(for: provider)
+        guard !defaults.bool(forKey: migrationKey) else { return nil }
+        defaults.set(true, forKey: migrationKey)
+        let keychainAccount = account(for: provider)
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: keychainAccount, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = item as? Data, let value = String(data: data, encoding: .utf8) else { throw AppError.authentication }
-        cachedAPIKey = value
+        if provider == .openAI { cachedAPIKey = value }
         defaults.set(value, forKey: cacheKey)
         return value
     }
 
     public func save(apiKey: String) throws {
+        try save(apiKey: apiKey, for: .openAI)
+    }
+
+    public func save(apiKey: String, for provider: AIProvider) throws {
         let clean = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { throw AppError.authentication }
         lock.lock(); defer { lock.unlock() }
+        let keychainAccount = account(for: provider)
+        let cacheKey = cacheKey(for: provider)
+        let migrationKey = migrationAttemptedKey(for: provider)
         let attributes: [String: Any] = [kSecValueData as String: Data(clean.utf8), kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: keychainAccount]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var insert = query; attributes.forEach { insert[$0.key] = $0.value }
@@ -55,18 +71,23 @@ public final class KeychainCredentialProvider: CredentialProvider {
             // stable-signed build can still migrate the item normally.
             _ = SecItemAdd(insert as CFDictionary, nil)
         }
-        cachedAPIKey = clean
+        if provider == .openAI { cachedAPIKey = clean }
         defaults.set(clean, forKey: cacheKey)
-        defaults.set(true, forKey: migrationAttemptedKey)
+        defaults.set(true, forKey: migrationKey)
     }
 
     public func delete() throws {
+        try delete(for: .openAI)
+    }
+
+    public func delete(for provider: AIProvider) throws {
         lock.lock(); defer { lock.unlock() }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        let keychainAccount = account(for: provider)
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: keychainAccount]
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw AppError.authentication }
-        cachedAPIKey = nil
-        defaults.removeObject(forKey: cacheKey)
-        defaults.removeObject(forKey: migrationAttemptedKey)
+        if provider == .openAI { cachedAPIKey = nil }
+        defaults.removeObject(forKey: cacheKey(for: provider))
+        defaults.removeObject(forKey: migrationAttemptedKey(for: provider))
     }
 }

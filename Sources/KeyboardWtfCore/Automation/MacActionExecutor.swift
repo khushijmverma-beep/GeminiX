@@ -190,6 +190,8 @@ public final class MacActionExecutor: ActionExecutor {
                 }
                 return ActionReceipt(toolName: call.name, requestedTarget: args.name, success: true, verified: true, summary: "Ran workflow \(workflow.name).")
             } catch { return ActionReceipt(toolName: call.name, requestedTarget: args.name, success: false, verified: false, summary: "Workflow could not run.", failureCategory: .unknown) }
+        case .lockMac: return await system.perform(.lock, confirmed: confirmed)
+        case .sleepMac: return await system.perform(.sleep, confirmed: confirmed)
         case .restartMac: return await system.perform(.restart, confirmed: confirmed)
         case .shutDownMac: return await system.perform(.shutDown, confirmed: confirmed)
         default: return ActionReceipt(toolName: call.name, requestedTarget: "", success: false, verified: false, summary: "\(call.name.rawValue) is not implemented in this build.", failureCategory: .unsupported)

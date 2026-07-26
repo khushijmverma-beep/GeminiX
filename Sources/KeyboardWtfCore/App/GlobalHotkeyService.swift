@@ -31,7 +31,15 @@ public final class GlobalHotkeyService {
             service.callback(action)
             return noErr
         }, 1, &eventType, pointer, &handler) == noErr else { throw AppError.unsupported("macOS could not install the global hotkey listener.") }
-        for binding in planned { try register(binding.action, keyCode: binding.keyCode, modifiers: binding.modifiers) }
+        do {
+            for binding in planned { try register(binding.action, keyCode: binding.keyCode, modifiers: binding.modifiers) }
+        } catch {
+            // Registration is transactional.  Carbon can reject one binding
+            // when another process owns it; leave no partial set behind and
+            // let the caller keep the previous status visible to the user.
+            unregister()
+            throw error
+        }
     }
 
     public func unregister() {

@@ -28,6 +28,27 @@ final class KeyboardWtfCoreTests: XCTestCase {
         XCTAssertEqual(result.inputTokens, 12)
     }
 
+    func testGeminiParserReadsGenerateContentTextAndUsage() throws {
+        let data = Data("{\"responseId\":\"gem_1\",\"modelVersion\":\"gemini-3.5-flash\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Ready.\"}]}}],\"usageMetadata\":{\"promptTokenCount\":8,\"candidatesTokenCount\":2}}".utf8)
+        let result = try GeminiResponsesService.parse(data, model: "gemini-3.5-flash")
+        XCTAssertEqual(result.outputText, "Ready.")
+        XCTAssertEqual(result.inputTokens, 8)
+        XCTAssertEqual(result.model, "gemini-3.5-flash")
+    }
+
+    func testGeminiLiveInputResamplingReduces24kPCMTo16k() {
+        var input = Data()
+        for sample in Int16(0)..<Int16(12) { input.append(contentsOf: withUnsafeBytes(of: sample.littleEndian) { Array($0) }) }
+        let output = GeminiLiveWebSocketClient.downsample24kTo16k(input)
+        XCTAssertEqual(output.count, 12)
+    }
+
+    func testGeminiIsTheDefaultProvider() {
+        XCTAssertEqual(AppSettings().provider, .gemini)
+        XCTAssertEqual(AppSettings().geminiResponsesModel, ModelCatalog.geminiDefaultResponses)
+        XCTAssertEqual(AppSettings().geminiRealtimeModel, ModelCatalog.geminiDefaultRealtime)
+    }
+
     func testSpotifyPlaylistLinkNormalizesToSafeURI() {
         XCTAssertEqual(
             MacSpotifyPlaybackController.playlistURI(from: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=test"),

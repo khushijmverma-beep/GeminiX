@@ -99,6 +99,14 @@ public final class AssistantCoordinator: AssistantCoordinatorProtocol {
         state.transition(to: AssistantSnapshot(phase: .listening, mode: .jarvis, title: settings.settings.assistantName, detail: "Listening…", cancelHint: "⌃⌥X cancels"))
         return true
     }
+    public func setOutputMuted(_ muted: Bool) async -> Bool {
+        audioPlayback.setMuted(muted)
+        if muted { audioPlayback.stop() }
+        guard activeMode == .jarvis else { return true }
+        let detail = muted ? "Voice output muted. Listening continues." : (listeningPaused ? "Listening paused. Press Resume to listen again." : "Listening…")
+        state.transition(to: AssistantSnapshot(phase: state.snapshot.phase, mode: .jarvis, title: settings.settings.assistantName, detail: detail, partialTranscript: state.snapshot.partialTranscript, microphoneLevel: state.snapshot.microphoneLevel, startedAt: state.snapshot.startedAt, cancelHint: "⌃⌥X cancels"))
+        return true
+    }
     public func confirmPendingAction() async {
         guard let pendingTool, let confirmation, confirmation.isValid() else { state.transition(to: AssistantSnapshot(phase: .cancelled, title: "Confirmation expired", detail: "Nothing was executed.")); self.pendingTool = nil; self.confirmation = nil; return }
         self.pendingTool = nil; self.confirmation = nil
@@ -157,7 +165,7 @@ public final class AssistantCoordinator: AssistantCoordinatorProtocol {
 
     private func smartWrite(_ transcript: String) async throws -> String {
         let instructions = "Return only the requested rewritten content. Preserve factual meaning, names, URLs, numbers, and code. Remove spoken fillers and false starts, honor self-corrections, fix punctuation, and never add commentary."
-        let result = try await responses.create(ResponsesRequest(model: settings.settings.responsesModel, instructions: instructions, input: transcript))
+        let result = try await responses.create(ResponsesRequest(model: responseModel, instructions: instructions, input: transcript))
         return result.outputText
     }
 
@@ -196,8 +204,11 @@ public final class AssistantCoordinator: AssistantCoordinatorProtocol {
     private func jarvisConfiguration() -> RealtimeConfiguration {
         let selectionContext = invocationSelection?.text.isEmpty == false ? " The user explicitly selected this context before invoking you: \(invocationSelection!.text). Use it only when relevant to their request; do not retain it." : ""
         let instructions = "You are \(settings.settings.assistantName), a concise macOS task assistant. Use typed tools and act before speaking. For a task request, do not narrate steps or give a long explanation; after a successful ordinary task say exactly, or nearly exactly, ‘Alright, done.’ For a failure, give one short actionable sentence. For a simple request to open or navigate to a website, call open_url exactly once, use https for a bare domain such as google.com, and do not inspect the screen or wait for page contents unless the user asks you to interact with that page. When the user explicitly asks to take a screenshot, call take_screenshot exactly once and report the saved file path briefly; do not analyze the screenshot unless asked. When the user asks to click any visible button or control, first call inspect_screen to understand the current screen, then call click_screen with the requested target; click_screen also captures a fresh screen immediately before clicking, and must never click blind. When the user asks to draft, create, or write a Gmail email, first make sure you have all three fields: recipient address/name, subject, and message body. If any field is missing, ask only for that missing field before calling compose_email. Once all three are available, call compose_email exactly once with app=gmail and keep the arguments strictly separate: to contains only the recipient name/address, subject contains only the subject line, and body contains only the message. Do not put the subject or body into to, and do not call separate typing or clicking tools for this Gmail flow. compose_email opens Gmail's compose window directly, fills To, commits the recipient, tabs to Subject, tabs to the message body, and leaves the draft open unsent. After a successful compose_email, say: ‘Your draft is ready in Gmail. I have not sent it. Say “send it” if you want to send it, and I’ll ask for confirmation.’ If the user says send it, call send_email; it is always confirmation-gated. Never click Send directly or send without the confirmation step. When asked to type text, use type_text and do not submit the form. Close apps only with close_app; it performs a normal quit and never force-quits. When the user asks to close tabs, use close_all_tabs. Pass browser only when they name Safari, Chrome, Edge, or Brave; if they say close all tabs or do not name a browser, omit browser so all supported running browsers are handled. Never close apps or submit forms as part of closing tabs. For Spotify playback, use play_media for the currently selected Spotify playlist or track; for an exact playlist URI or share link, use play_spotify_playlist once and do not inspect the screen or wait for page contents afterward. For an explicit task that requires a visible UI, use inspect_screen or click_screen as needed after each screen transition; do not capture screens in the background or for unrelated conversation. Screen Recording and Accessibility are required for screen analysis/clicking. Never click delete, purchase, submit, send, publish, confirm, or another consequential control without first asking for a fresh confirmation. If the user refers to text currently selected, call get_selected_text before answering so the current selection is read at that moment. When selected text is present and the user asks to translate, summarize, rewrite, or make it professional, produce the transformation and use copy_text so the result is on the clipboard; never replace their selection unless explicitly asked. Ask when ambiguous. Require a fresh confirmation for restart, shutdown, purchases, deletion, submission, sending, or other irreversible actions.\(selectionContext)"
-        return RealtimeConfiguration(model: settings.settings.realtimeModel, assistantName: settings.settings.assistantName, instructions: instructions, tools: tools.schemas())
+        return RealtimeConfiguration(model: realtimeModel, assistantName: settings.settings.assistantName, instructions: instructions, tools: tools.schemas())
     }
+
+    private var responseModel: String { settings.settings.provider == .gemini ? settings.settings.geminiResponsesModel : settings.settings.responsesModel }
+    private var realtimeModel: String { settings.settings.provider == .gemini ? settings.settings.geminiRealtimeModel : settings.settings.realtimeModel }
 
     private func connectJarvisTransport(operationID id: UUID) async throws -> Bool {
         try await realtime.connect(configuration: jarvisConfiguration())
@@ -443,7 +454,7 @@ public final class AssistantCoordinator: AssistantCoordinatorProtocol {
     }
 
     private func cancel(silent: Bool) async {
-        operationID = UUID(); jarvisRecoveryTask?.cancel(); jarvisRecoveryTask = nil; jarvisRecoveryAttempts = 0; listeningPaused = false; suppressJarvisInputUntil = nil; estimatedJarvisPlaybackEnd = nil; pendingWordInterruption = false; inputTurnTranscript = ""; inputSpeechStopped = false; inputResponseRequested = false; inputResponseTask?.cancel(); inputResponseTask = nil; lastOutputTranscript = ""; audioCapture.onAudioChunk = nil; audioCapture.stop(); audioPlayback.stop(); partialTask?.cancel(); localCompletionTask?.cancel(); realtimeTask?.cancel(); partialTask = nil; localCompletionTask = nil; realtimeTask = nil; localSpeechDetected = false; await recognizer.cancel(); await realtime.disconnect(); activeMode = nil; pendingTool = nil; confirmation = nil; queuedToolCalls.removeAll()
+        operationID = UUID(); jarvisRecoveryTask?.cancel(); jarvisRecoveryTask = nil; jarvisRecoveryAttempts = 0; listeningPaused = false; suppressJarvisInputUntil = nil; estimatedJarvisPlaybackEnd = nil; pendingWordInterruption = false; inputTurnTranscript = ""; inputSpeechStopped = false; inputResponseRequested = false; inputResponseTask?.cancel(); inputResponseTask = nil; lastOutputTranscript = ""; audioCapture.onAudioChunk = nil; audioCapture.stop(); audioPlayback.stop(); audioPlayback.setMuted(false); partialTask?.cancel(); localCompletionTask?.cancel(); realtimeTask?.cancel(); partialTask = nil; localCompletionTask = nil; realtimeTask = nil; localSpeechDetected = false; await recognizer.cancel(); await realtime.disconnect(); activeMode = nil; pendingTool = nil; confirmation = nil; queuedToolCalls.removeAll()
         if !silent { state.transition(to: AssistantSnapshot(phase: .cancelled, title: "Cancelled", detail: "Nothing else will be typed, spoken, or executed.")) }
     }
 

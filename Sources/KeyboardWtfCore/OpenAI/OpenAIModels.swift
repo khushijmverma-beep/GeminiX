@@ -1,10 +1,25 @@
 import Foundation
 
+public enum AIProvider: String, Codable, CaseIterable, Sendable {
+    case gemini
+    case openAI
+
+    public var displayName: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .openAI: return "OpenAI"
+        }
+    }
+}
+
 public struct ModelCatalog: Codable, Equatable, Sendable {
     public let realtime: String
     public let responses: String
     public let reasoning: String
     public static let `default` = ModelCatalog(realtime: "gpt-realtime-2.1", responses: "gpt-5.4-mini", reasoning: "gpt-5.6-terra")
+
+    public static let geminiDefaultRealtime = "gemini-3.1-flash-live-preview"
+    public static let geminiDefaultResponses = "gemini-3.5-flash"
 }
 
 public struct ResponsesRequest: Sendable {

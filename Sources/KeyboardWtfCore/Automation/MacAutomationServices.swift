@@ -319,7 +319,20 @@ public final class MacSystemActionService: SystemActionService {
         case .sendEmail: tool = .sendEmail
         }
         if operation.requiresConfirmation && !confirmed { return ActionReceipt(toolName: tool, requestedTarget: operation.rawValue, success: false, verified: false, summary: "Confirmation is required before \(operation.rawValue).", startedAt: start, endedAt: Date(), failureCategory: .denied) }
-        return ActionReceipt(toolName: tool, requestedTarget: operation.rawValue, success: false, verified: false, summary: "This operation is not handled by the system action service.", startedAt: start, endedAt: Date(), failureCategory: .unsupported, confirmationUsed: confirmed)
+        let script: String
+        switch operation {
+        case .lock: script = "tell application \"System Events\" to keystroke \"q\" using {control down, command down}"
+        case .sleep: script = "tell application \"System Events\" to sleep"
+        case .restart: script = "tell application \"System Events\" to restart"
+        case .shutDown: script = "tell application \"System Events\" to shut down"
+        case .sendEmail: return ActionReceipt(toolName: tool, requestedTarget: operation.rawValue, success: false, verified: false, summary: "Email sending is handled by the Gmail tool.", startedAt: start, endedAt: Date(), failureCategory: .unsupported, confirmationUsed: confirmed)
+        }
+        var error: NSDictionary?
+        guard NSAppleScript(source: script)?.executeAndReturnError(&error) != nil else {
+            let message = error?[NSAppleScript.errorMessage] as? String ?? "macOS did not allow that system action."
+            return ActionReceipt(toolName: tool, requestedTarget: operation.rawValue, success: false, verified: false, summary: message, startedAt: start, endedAt: Date(), failureCategory: .permission, confirmationUsed: confirmed, permissionBlocked: true)
+        }
+        return ActionReceipt(toolName: tool, requestedTarget: operation.rawValue, success: true, verified: true, summary: "Requested macOS to \(operation.rawValue).", startedAt: start, endedAt: Date(), confirmationUsed: confirmed)
     }
 }
 
@@ -362,6 +375,8 @@ public final class DefaultToolRegistry: ToolRegistry {
             ToolDefinition(name: .runWorkflow, description: "Run an explicit saved workflow.", parameters: [ToolParameter(name: "name", type: .string, description: "Workflow name")]),
             ToolDefinition(name: .listWorkflows, description: "List saved workflows.", parameters: []),
             ToolDefinition(name: .deleteWorkflow, description: "Delete one saved workflow by name.", parameters: [ToolParameter(name: "name", type: .string, description: "Workflow name")]),
+            ToolDefinition(name: .lockMac, description: "Lock the Mac using the normal macOS lock shortcut.", parameters: []),
+            ToolDefinition(name: .sleepMac, description: "Put the Mac to sleep using macOS System Events.", parameters: []),
             ToolDefinition(name: .restartMac, description: "Request a macOS restart. This always needs fresh confirmation.", parameters: []),
             ToolDefinition(name: .shutDownMac, description: "Request a macOS shutdown. This always needs fresh confirmation.", parameters: [])
         ]

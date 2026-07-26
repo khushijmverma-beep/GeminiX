@@ -1,6 +1,15 @@
-# OpenAI integration
+# AI provider integration
 
-Only the official OpenAI API is used.
+Gemini is the default provider and OpenAI remains supported. Each adapter uses the provider's official REST or WebSocket API directly; no proxy or alternate model provider is introduced.
+
+## Gemini routing
+
+| Job | Default |
+| --- | --- |
+| ORISIS speech-to-speech | `gemini-3.1-flash-live-preview` through Gemini Live WebSockets |
+| Smart Writing, selection actions, screen vision | `gemini-3.5-flash` through `generateContent` |
+
+Gemini Live accepts little-endian 16 kHz PCM input and returns little-endian 24 kHz PCM output. The adapter enables input/output transcription and maps typed Gemini function calls to the existing `ToolName` and `ActionReceipt` boundary.
 
 ## Routing
 
@@ -26,4 +35,4 @@ The authoritative implementation references checked during this build are [Realt
 
 The API key comes from Keychain or `OPENAI_API_KEY` for development/CI. It is not serialized into settings, logged, included in URLs, or returned to the Settings view. A random local installation identifier is SHA-256-hashed before it is attached as a privacy-preserving Realtime safety identifier. It is not derived from user identity, hostname, Apple ID, or files.
 
-The current local environment has no key, so real Responses/Realtime smoke tests were not run. See [TEST_REPORT.md](TEST_REPORT.md).
+The current local environment has no Gemini or OpenAI key, so real provider smoke tests were not run. The 23 deterministic tests cover provider parsing, model defaults, PCM conversion, state, receipts, persistence, and action boundaries. Live checks remain opt-in in `Tests/KeyboardWtfCoreTests`.

@@ -2,7 +2,7 @@
 
 ## Implemented checks
 
-`Tests/KeyboardWtfCoreTests` covers phase/tone mapping, confirmation expiry, key redaction, Responses output parsing, and SQLite memory/workflow persistence. `Scripts/scan-secrets.sh` is suitable for local and CI secret scans.
+`Tests/KeyboardWtfCoreTests` covers phase/tone mapping, confirmation expiry, key redaction, OpenAI and Gemini output parsing, Gemini PCM conversion, provider defaults, Gmail safety, hotkey normalization, SQLite memory/workflow persistence, Jarvis cancellation/restart/recovery, and typed action boundaries. `Scripts/scan-secrets.sh` is suitable for local and CI secret scans.
 
 Expected verification commands on an Xcode 16/macOS 14 machine:
 
@@ -17,8 +17,4 @@ xcodebuild -project keyboard.wtf.xcodeproj -scheme keyboard.wtf -configuration R
 
 ## Actual result in this build session
 
-`swift build -v` was attempted and could not load `PackageDescription` from the active Command Line Tools Swift 5.7 installation. `xcodebuild` also reports that the active developer directory is CommandLineTools, not Xcode. The machine is macOS 12.5 and does not meet the app’s macOS 14/Xcode 16 validation target.
-
-As a constrained fallback, all core source files were type-checked together against the installed macOS frameworks, emitted as a temporary `KeyboardWtfCore` module, and the app shell was type-checked against that module. A runtime smoke check passed for semantic state/redaction and another passed for temporary SQLite memory persistence. Plist/entitlement lint, secret scanning, and whitespace checks passed. These are source-level checks, not a SwiftPM/Xcode build or a native `.app` run. No archive, UI, microphone, Accessibility, hotkey, camera, screen, signing, or live OpenAI test is claimed.
-
-There is no `OPENAI_API_KEY` in the environment, so no paid live request was attempted.
+On the current machine, `sw_vers` reports macOS 26.5.2, `xcode-select -p` reports `/Applications/Xcode.app/Contents/Developer`, and Swift 6.3.3 is active. Secret scanning passed. `swift test` passed 23 tests with 3 opt-in live tests skipped. `bash Scripts/build-app.sh release` passed, producing an arm64 ad-hoc-signed `.app`; `codesign --verify --deep --strict` passed. The app bundle was launched as a process smoke check. No Gemini or OpenAI key is present in the environment, so paid live API/audio tests were not attempted and no claim is made for real provider connectivity, microphone hardware, TCC permissions, or another Mac.

@@ -8,8 +8,8 @@ flowchart LR
   C --> S[Observable state store]
   S --> O[Non-activating NSPanel overlay]
   C --> L[Local on-device speech]
-  C --> R[OpenAI Responses]
-  C --> RT[OpenAI Realtime WebSocket]
+  C --> R[Gemini generateContent / OpenAI Responses]
+  C --> RT[Gemini Live / OpenAI Realtime WebSocket]
   RT --> T[Typed tool executor]
   T --> P[Permission policy]
   T --> A[Action receipts]
@@ -55,7 +55,7 @@ sequenceDiagram
   RT-->>App: spoken follow-up
 ```
 
-The WebSocket client owns bounded, explicit receive/send work; the coordinator owns cancellation and never considers a model statement evidence of success. The Mac overlay receives published snapshots and is a non-key panel, so it does not steal the focused app.
+The provider adapters own bounded, explicit receive/send work; Gemini is the default and OpenAI remains selectable. The coordinator owns cancellation and never considers a model statement evidence of success. The Mac overlay receives published snapshots and is a non-key panel, so it does not steal the focused app.
 
 ## Persistence and cancellation
 

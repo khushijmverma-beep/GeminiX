@@ -60,12 +60,14 @@ public final class AVAudioPlayback: AudioPlaybackService {
     private let lock = NSLock()
     private let logger: Logger
     private var prepared = false
+    private var muted = false
 
     public init(logger: Logger = RedactingLogger()) { self.logger = logger }
 
     public func enqueuePCM16(_ data: Data) {
         guard !data.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
+        guard !muted else { return }
         guard prepareIfNeeded() else {
             logger.error("audio.playback_unavailable", metadata: [:])
             return
@@ -84,8 +86,16 @@ public final class AVAudioPlayback: AudioPlaybackService {
 
     public func stop() { lock.lock(); player.stop(); lock.unlock() }
 
+    public var isMuted: Bool { lock.lock(); defer { lock.unlock() }; return muted }
+    public func setMuted(_ muted: Bool) { lock.lock(); self.muted = muted; if muted { player.stop() }; lock.unlock() }
+
     private func prepareIfNeeded() -> Bool {
-        guard !prepared else { return true }
+        if prepared, engine.isRunning { return true }
+        if prepared {
+            engine.stop()
+            engine.detach(player)
+            prepared = false
+        }
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
         engine.prepare()
@@ -95,6 +105,7 @@ public final class AVAudioPlayback: AudioPlaybackService {
             return true
         } catch {
             prepared = false
+            engine.detach(player)
             logger.error("audio.playback_start_failed", metadata: ["error": error.localizedDescription])
             return false
         }

@@ -6,7 +6,7 @@ public final class AppEnvironment {
     public let state: ObservableAssistantStateStore
     public let settings: SettingsStore
     public let coordinator: AssistantCoordinator
-    public let credentials: CredentialProvider
+    public let credentials: KeychainCredentialProvider
     public let permissionCenter: PermissionCenter
     public let launchAtLogin: LaunchAtLoginManager
     public let receiptStore: ActionReceiptStore
@@ -41,7 +41,23 @@ public final class AppEnvironment {
         workflowStore = database
         let appResolver = MacAppResolver()
         let screenCapture = MacScreenCaptureService()
-        let executor = MacActionExecutor(apps: appResolver, delivery: delivery, selectedText: selectedText, clipboard: clipboard, system: MacSystemActionService(), files: BoundedFileSearchService(), windows: MacWindowController(), screen: screenCapture, memory: database, workflows: database, media: MacMediaPlaybackController(), screenAnalyzer: OpenAIScreenAnalyzer(credentials: credentials), screenClick: MacScreenClickService(screen: screenCapture, resolver: OpenAIScreenClickResolver(credentials: credentials, model: settings.settings.responsesModel)))
+        let responses: OpenAIResponsesClient
+        let realtime: OpenAIRealtimeClient
+        let screenAnalyzer: ScreenAnalyzer
+        let screenClickResolver: ScreenClickTargetResolver
+        switch settings.settings.provider {
+        case .gemini:
+            responses = GeminiResponsesService(credentials: credentials)
+            realtime = GeminiLiveWebSocketClient(credentials: credentials)
+            screenAnalyzer = GeminiScreenAnalyzer(credentials: credentials, model: settings.settings.geminiResponsesModel)
+            screenClickResolver = GeminiScreenClickResolver(credentials: credentials, model: settings.settings.geminiResponsesModel)
+        case .openAI:
+            responses = OpenAIResponsesService(credentials: credentials)
+            realtime = OpenAIRealtimeWebSocketClient(credentials: credentials)
+            screenAnalyzer = OpenAIScreenAnalyzer(credentials: credentials)
+            screenClickResolver = OpenAIScreenClickResolver(credentials: credentials, model: settings.settings.responsesModel)
+        }
+        let executor = MacActionExecutor(apps: appResolver, delivery: delivery, selectedText: selectedText, clipboard: clipboard, system: MacSystemActionService(), files: BoundedFileSearchService(), windows: MacWindowController(), screen: screenCapture, memory: database, workflows: database, media: MacMediaPlaybackController(), screenAnalyzer: screenAnalyzer, screenClick: MacScreenClickService(screen: screenCapture, resolver: screenClickResolver))
         permissionCenter = PermissionCenter()
         launchAtLogin = LaunchAtLoginManager()
         coordinator = AssistantCoordinator(
@@ -49,8 +65,8 @@ public final class AppEnvironment {
             audioCapture: AVAudioCapture(),
             audioPlayback: AVAudioPlayback(),
             recognizer: OnDeviceSpeechRecognizer(),
-            responses: OpenAIResponsesService(credentials: credentials),
-            realtime: OpenAIRealtimeWebSocketClient(credentials: credentials),
+            responses: responses,
+            realtime: realtime,
             delivery: delivery,
             selectedText: selectedText,
             tools: DefaultToolRegistry(),
@@ -67,12 +83,35 @@ public final class AppEnvironment {
         _ = try await client.create(ResponsesRequest(model: settings.settings.responsesModel, instructions: "Reply with exactly: ok", input: "Connection test"))
     }
 
+    public func testSelectedProviderConnection() async throws {
+        let client: OpenAIResponsesClient
+        let model: String
+        switch settings.settings.provider {
+        case .gemini:
+            client = GeminiResponsesService(credentials: credentials)
+            model = settings.settings.geminiResponsesModel
+        case .openAI:
+            client = OpenAIResponsesService(credentials: credentials)
+            model = settings.settings.responsesModel
+        }
+        _ = try await client.create(ResponsesRequest(model: model, instructions: "Reply with exactly: ok", input: "Connection test"))
+    }
+
     /// Exercises the real Realtime transport and verifies that the service returns audio.
     /// This avoids confusing a successful Responses request with a working Jarvis voice session.
     public func testJarvisVoiceConnection() async throws -> Int {
-        let client = OpenAIRealtimeWebSocketClient(credentials: credentials)
+        let client: OpenAIRealtimeClient
+        let model: String
+        switch settings.settings.provider {
+        case .gemini:
+            client = GeminiLiveWebSocketClient(credentials: credentials)
+            model = settings.settings.geminiRealtimeModel
+        case .openAI:
+            client = OpenAIRealtimeWebSocketClient(credentials: credentials)
+            model = settings.settings.realtimeModel
+        }
         let configuration = RealtimeConfiguration(
-            model: settings.settings.realtimeModel,
+            model: model,
             assistantName: settings.settings.assistantName,
             instructions: "Reply naturally and very briefly."
         , tools: [])

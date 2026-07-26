@@ -3,7 +3,7 @@
 ## Controls
 
 - BYOK secrets are stored with `kSecClassGenericPassword` in Keychain; Settings masks status and supports deletion.
-- `OPENAI_API_KEY` is a development/CI override only. `.env` is ignored and `.env.example` is empty.
+- `OPENAI_API_KEY` and `GEMINI_API_KEY` are development/CI overrides only. `.env` is ignored and `.env.example` is empty.
 - `Scripts/scan-secrets.sh` rejects likely keys, bearer tokens, and non-empty key assignments; CI runs it before builds.
 - `RedactingLogger` removes API-key/bearer-token patterns from structured local logs.
 - Tools are a closed `ToolName` enum. The model cannot emit arbitrary shell, AppleScript, process, mouse-coordinate, or browser instructions.

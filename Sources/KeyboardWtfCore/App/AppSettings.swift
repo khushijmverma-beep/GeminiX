@@ -3,6 +3,7 @@ import Foundation
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var assistantName: String
+    public var provider: AIProvider
     public var deliveryMode: DeliveryMode
     public var dictationShortcut: String
     public var smartWritingShortcut: String
@@ -12,35 +13,41 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var realtimeModel: String
     public var responsesModel: String
     public var reasoningModel: String
+    public var geminiRealtimeModel: String
+    public var geminiResponsesModel: String
     public var autoExecuteRoutineActions: Bool
     public var wakePhraseEnabled: Bool
     public var launchAtLogin: Bool
 
     public init(
-        assistantName: String = "Jarvis", deliveryMode: DeliveryMode = .typeIntoFocusedApp,
+        assistantName: String = "Orisis", provider: AIProvider = .gemini, deliveryMode: DeliveryMode = .typeIntoFocusedApp,
         dictationShortcut: String = "⌃⌥D", smartWritingShortcut: String = "⌃⌥K", jarvisShortcut: String = "⌃⌥Q",
         cancelShortcut: String = "⌃⌥X", settingsShortcut: String = "⌃⌥J",
         realtimeModel: String = ModelCatalog.default.realtime,
         responsesModel: String = ModelCatalog.default.responses,
         reasoningModel: String = ModelCatalog.default.reasoning,
+        geminiRealtimeModel: String = ModelCatalog.geminiDefaultRealtime,
+        geminiResponsesModel: String = ModelCatalog.geminiDefaultResponses,
         autoExecuteRoutineActions: Bool = true, wakePhraseEnabled: Bool = false,
         launchAtLogin: Bool = true
     ) {
-        self.assistantName = assistantName; self.deliveryMode = deliveryMode
+        self.assistantName = assistantName; self.provider = provider; self.deliveryMode = deliveryMode
         self.dictationShortcut = dictationShortcut; self.smartWritingShortcut = smartWritingShortcut; self.jarvisShortcut = jarvisShortcut
         self.cancelShortcut = cancelShortcut; self.settingsShortcut = settingsShortcut
         self.realtimeModel = realtimeModel; self.responsesModel = responsesModel; self.reasoningModel = reasoningModel
+        self.geminiRealtimeModel = geminiRealtimeModel; self.geminiResponsesModel = geminiResponsesModel
         self.autoExecuteRoutineActions = autoExecuteRoutineActions; self.wakePhraseEnabled = wakePhraseEnabled; self.launchAtLogin = launchAtLogin
     }
 
     private enum CodingKeys: String, CodingKey {
-        case assistantName, deliveryMode, dictationShortcut, smartWritingShortcut, jarvisShortcut, cancelShortcut, settingsShortcut
-        case realtimeModel, responsesModel, reasoningModel, autoExecuteRoutineActions, wakePhraseEnabled, launchAtLogin
+        case assistantName, provider, deliveryMode, dictationShortcut, smartWritingShortcut, jarvisShortcut, cancelShortcut, settingsShortcut
+        case realtimeModel, responsesModel, reasoningModel, geminiRealtimeModel, geminiResponsesModel, autoExecuteRoutineActions, wakePhraseEnabled, launchAtLogin
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        assistantName = try values.decodeIfPresent(String.self, forKey: .assistantName) ?? "Jarvis"
+        assistantName = try values.decodeIfPresent(String.self, forKey: .assistantName) ?? "Orisis"
+        provider = try values.decodeIfPresent(AIProvider.self, forKey: .provider) ?? .gemini
         deliveryMode = try values.decodeIfPresent(DeliveryMode.self, forKey: .deliveryMode) ?? .typeIntoFocusedApp
         dictationShortcut = try values.decodeIfPresent(String.self, forKey: .dictationShortcut) ?? "⌃⌥D"
         smartWritingShortcut = try values.decodeIfPresent(String.self, forKey: .smartWritingShortcut) ?? "⌃⌥K"
@@ -50,6 +57,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         realtimeModel = try values.decodeIfPresent(String.self, forKey: .realtimeModel) ?? ModelCatalog.default.realtime
         responsesModel = try values.decodeIfPresent(String.self, forKey: .responsesModel) ?? ModelCatalog.default.responses
         reasoningModel = try values.decodeIfPresent(String.self, forKey: .reasoningModel) ?? ModelCatalog.default.reasoning
+        geminiRealtimeModel = try values.decodeIfPresent(String.self, forKey: .geminiRealtimeModel) ?? ModelCatalog.geminiDefaultRealtime
+        geminiResponsesModel = try values.decodeIfPresent(String.self, forKey: .geminiResponsesModel) ?? ModelCatalog.geminiDefaultResponses
         autoExecuteRoutineActions = try values.decodeIfPresent(Bool.self, forKey: .autoExecuteRoutineActions) ?? true
         wakePhraseEnabled = try values.decodeIfPresent(Bool.self, forKey: .wakePhraseEnabled) ?? false
         launchAtLogin = try values.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true

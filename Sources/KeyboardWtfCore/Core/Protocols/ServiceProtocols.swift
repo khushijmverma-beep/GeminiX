@@ -6,6 +6,7 @@ public protocol AssistantCoordinatorProtocol: AnyObject {
     func confirmPendingAction() async
     func setListeningPaused(_ paused: Bool) async -> Bool
     func stopSpeakingAndListen() async -> Bool
+    func setOutputMuted(_ muted: Bool) async -> Bool
 }
 
 @MainActor public protocol AssistantStateStore: AnyObject {
@@ -22,6 +23,13 @@ public protocol AudioCaptureService: AnyObject {
 public protocol AudioPlaybackService: AnyObject {
     func enqueuePCM16(_ data: Data)
     func stop()
+    func setMuted(_ muted: Bool)
+    var isMuted: Bool { get }
+}
+
+public extension AudioPlaybackService {
+    func setMuted(_ muted: Bool) {}
+    var isMuted: Bool { false }
 }
 
 @MainActor public protocol LocalSpeechRecognizer: AnyObject {
@@ -54,6 +62,14 @@ public protocol CredentialProvider: AnyObject {
     func apiKey() throws -> String?
     func save(apiKey: String) throws
     func delete() throws
+}
+
+/// Credential storage for providers supported by the app. The legacy
+/// CredentialProvider methods remain OpenAI-compatible for source stability.
+public protocol ProviderCredentialProvider: CredentialProvider {
+    func apiKey(for provider: AIProvider) throws -> String?
+    func save(apiKey: String, for provider: AIProvider) throws
+    func delete(for provider: AIProvider) throws
 }
 
 public protocol EphemeralCredentialProvider: AnyObject {

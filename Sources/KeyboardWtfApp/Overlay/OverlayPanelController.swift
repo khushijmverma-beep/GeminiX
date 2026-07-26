@@ -26,7 +26,8 @@ import SwiftUI
             store: store,
             confirm: { Task { await coordinator.confirmPendingAction() } },
             setListeningPaused: { paused in await coordinator.setListeningPaused(paused) },
-            stopSpeakingAndListen: { await coordinator.stopSpeakingAndListen() }
+            stopSpeakingAndListen: { await coordinator.stopSpeakingAndListen() },
+            setOutputMuted: { muted in await coordinator.setOutputMuted(muted) }
         ))
         observation = store.$snapshot.receive(on: RunLoop.main).sink { [weak self] snapshot in self?.update(snapshot) }
         screenObservation = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -74,9 +75,12 @@ private struct AssistantOverlayView: View {
     let confirm: () -> Void
     let setListeningPaused: (Bool) async -> Bool
     let stopSpeakingAndListen: () async -> Bool
+    let setOutputMuted: (Bool) async -> Bool
     @State private var listeningPaused = false
     @State private var pauseRequestInFlight = false
     @State private var stopRequestInFlight = false
+    @State private var outputMuted = false
+    @State private var muteRequestInFlight = false
 
     var body: some View {
         let snapshot = store.snapshot
@@ -115,6 +119,26 @@ private struct AssistantOverlayView: View {
                     .accessibilityLabel("Stop speaking and keep listening")
 
                     Button {
+                        guard !muteRequestInFlight else { return }
+                        let requested = !outputMuted
+                        muteRequestInFlight = true
+                        Task { @MainActor in
+                            if await setOutputMuted(requested) { outputMuted = requested }
+                            muteRequestInFlight = false
+                        }
+                    } label: {
+                        Image(systemName: outputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 32, height: 32)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(muteRequestInFlight)
+                    .help(outputMuted ? "Unmute voice output" : "Mute voice output")
+                    .accessibilityLabel(outputMuted ? "Unmute voice output" : "Mute voice output")
+
+                    Button {
                         let requestedPause = !listeningPaused
                         guard !pauseRequestInFlight else { return }
                         pauseRequestInFlight = true
@@ -144,7 +168,7 @@ private struct AssistantOverlayView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(snapshot.title). \(snapshot.detail)")
         .onChange(of: snapshot.phase) { _, phase in
-            if phase == .connecting || phase == .idle || phase.isTerminal { listeningPaused = false }
+            if phase == .connecting || phase == .idle || phase.isTerminal { listeningPaused = false; outputMuted = false }
         }
     }
 }

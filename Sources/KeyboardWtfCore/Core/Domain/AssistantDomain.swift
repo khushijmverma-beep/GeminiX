@@ -123,9 +123,9 @@ public enum AppError: LocalizedError, Equatable, Sendable {
         switch self {
         case .audio: return "Audio could not be started."
         case .transcription: return "Speech could not be transcribed."
-        case .authentication: return "Add a valid OpenAI API key in Settings."
+        case .authentication: return "Add a valid provider API key in Settings."
         case let .modelUnavailable(name): return "The model \(name) is unavailable."
-        case .rateLimited: return "OpenAI is rate limiting this request. Try again shortly."
+        case .rateLimited: return "The AI provider is rate limiting this request. Try again shortly."
         case let .realtimeTransport(message): return "The live conversation connection was interrupted. \(message)"
         case .permission: return "A macOS permission is needed for that action."
         case .accessibility: return "Accessibility could not complete that action."
