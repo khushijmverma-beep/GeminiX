@@ -9,7 +9,7 @@ public enum AssistantMode: String, Codable, CaseIterable, Sendable {
         switch self {
         case .dictation: return "Dictation"
         case .smartWriting: return "Smart Writing"
-        case .jarvis: return "Jarvis"
+        case .jarvis: return "Orisis"
         }
     }
 }

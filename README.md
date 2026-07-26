@@ -28,7 +28,7 @@ If `useorisis.vercel.app` does not work, download the same build from [GitHub Re
 
 ### GitHub Releases
 
-The same build is available from the [GitHub Releases page](https://github.com/khushijmverma-beep/build-OpenAi-week/releases). Download the `ORISIS-macOS-v0.1.8.zip` asset, extract it, and follow the steps above.
+The same build is available from the [GitHub Releases page](https://github.com/khushijmverma-beep/build-OpenAi-week/releases). Download the `ORISIS-macOS-v0.1.9.zip` asset, extract it, and follow the steps above.
 
 For local development, use:
 

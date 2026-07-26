@@ -15,8 +15,8 @@ struct SettingsView: View {
                     Toggle("Auto-execute routine actions", isOn: Binding(get: { environment.settings.settings.autoExecuteRoutineActions }, set: { environment.settings.settings.autoExecuteRoutineActions = $0 }))
                     Toggle("Enable local wake phrase", isOn: Binding(get: { environment.settings.settings.wakePhraseEnabled }, set: { environment.settings.settings.wakePhraseEnabled = $0 })).disabled(true)
                     HStack {
-                        Button("Start Jarvis") { Task { await environment.coordinator.start(mode: .jarvis) } }
-                        Button("Cancel Jarvis") { Task { await environment.coordinator.cancel() } }
+                        Button("Start Orisis") { Task { await environment.coordinator.start(mode: .jarvis) } }
+                        Button("Cancel Orisis") { Task { await environment.coordinator.cancel() } }
                         Spacer()
                         Text("Use these to test without a hotkey.").font(.caption).foregroundStyle(.secondary)
                     }
@@ -29,7 +29,7 @@ struct SettingsView: View {
                     }
                     SecureField("\(environment.settings.settings.provider.displayName) API key", text: $apiKey)
                     HStack { Text(keyStatus).foregroundStyle(.secondary); Spacer(); Button("Save") { saveKey(environment) }; Button("Test Connection") { keyStatus = "Testing…"; Task { do { try await environment.testSelectedProviderConnection(); keyStatus = "Connection succeeded" } catch { keyStatus = error.localizedDescription } } }; Button("Delete", role: .destructive) { deleteKey(environment) } }
-                    HStack { Text(jarvisStatus).foregroundStyle(.secondary); Spacer(); Button("Test Jarvis Voice") { jarvisStatus = "Testing \(environment.settings.settings.provider.displayName) Live voice…"; Task { do { let bytes = try await environment.testJarvisVoiceConnection(); jarvisStatus = "Live voice succeeded (\(bytes) audio bytes received)" } catch { jarvisStatus = error.localizedDescription } } } }
+                    HStack { Text(jarvisStatus).foregroundStyle(.secondary); Spacer(); Button("Test Orisis Voice") { jarvisStatus = "Testing \(environment.settings.settings.provider.displayName) Live voice…"; Task { do { let bytes = try await environment.testJarvisVoiceConnection(); jarvisStatus = "Live voice succeeded (\(bytes) audio bytes received)" } catch { jarvisStatus = error.localizedDescription } } } }
                     Divider()
                     if environment.settings.settings.provider == .gemini {
                         TextField("Gemini Live model", text: Binding(get: { environment.settings.settings.geminiRealtimeModel }, set: { environment.settings.settings.geminiRealtimeModel = $0 }))
@@ -44,7 +44,7 @@ struct SettingsView: View {
                 Form {
                     TextField("Dictation", text: Binding(get: { environment.settings.settings.dictationShortcut }, set: { environment.settings.settings.dictationShortcut = $0 }))
                     TextField("Smart Writing", text: Binding(get: { environment.settings.settings.smartWritingShortcut }, set: { environment.settings.settings.smartWritingShortcut = $0 }))
-                    TextField("Jarvis", text: Binding(get: { environment.settings.settings.jarvisShortcut }, set: { environment.settings.settings.jarvisShortcut = $0 }))
+                    TextField("Orisis", text: Binding(get: { environment.settings.settings.jarvisShortcut }, set: { environment.settings.settings.jarvisShortcut = $0 }))
                     TextField("Cancel", text: Binding(get: { environment.settings.settings.cancelShortcut }, set: { environment.settings.settings.cancelShortcut = $0 }))
                     TextField("Open Settings", text: Binding(get: { environment.settings.settings.settingsShortcut }, set: { environment.settings.settings.settingsShortcut = $0 }))
                     HStack { Text("Stop speaking"); Spacer(); Text("Control + Option + Command + X").foregroundStyle(.secondary) }
