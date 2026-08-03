@@ -12,6 +12,9 @@ public final class AppEnvironment {
     public let receiptStore: ActionReceiptStore
     public let memoryStore: MemoryStore
     public let workflowStore: WorkflowStore
+    public let browserBridge: BrowserHelperBridge
+    public let browserCoordinator: BrowserAutomationCoordinator
+    public let timers: JarvisTimerService
     public var presentSettings: (() -> Void)?
     public lazy var hotkeys: GlobalHotkeyService = GlobalHotkeyService { [weak self] action in
         Task { @MainActor in
@@ -45,19 +48,51 @@ public final class AppEnvironment {
         let realtime: OpenAIRealtimeClient
         let screenAnalyzer: ScreenAnalyzer
         let screenClickResolver: ScreenClickTargetResolver
+        let plannerModel: String
         switch settings.settings.provider {
         case .gemini:
             responses = GeminiResponsesService(credentials: credentials)
             realtime = GeminiLiveWebSocketClient(credentials: credentials)
             screenAnalyzer = GeminiScreenAnalyzer(credentials: credentials, model: settings.settings.geminiResponsesModel)
             screenClickResolver = GeminiScreenClickResolver(credentials: credentials, model: settings.settings.geminiResponsesModel)
+            plannerModel = settings.settings.geminiResponsesModel
         case .openAI:
             responses = OpenAIResponsesService(credentials: credentials)
             realtime = OpenAIRealtimeWebSocketClient(credentials: credentials)
             screenAnalyzer = OpenAIScreenAnalyzer(credentials: credentials)
             screenClickResolver = OpenAIScreenClickResolver(credentials: credentials, model: settings.settings.responsesModel)
+            plannerModel = settings.settings.responsesModel
         }
-        let executor = MacActionExecutor(apps: appResolver, delivery: delivery, selectedText: selectedText, clipboard: clipboard, system: MacSystemActionService(), files: BoundedFileSearchService(), windows: MacWindowController(), screen: screenCapture, memory: database, workflows: database, media: MacMediaPlaybackController(), screenAnalyzer: screenAnalyzer, screenClick: MacScreenClickService(screen: screenCapture, resolver: screenClickResolver))
+
+        let bridge = BrowserHelperBridge()
+        browserBridge = bridge
+        bridge.start()
+        _ = try? BrowserNativeHostInstaller.register()
+
+        let planner = BrowserAutomationPlanner(responses: responses, model: plannerModel)
+        let browser = BrowserAutomationCoordinator(bridge: bridge, planner: planner)
+        browserCoordinator = browser
+        let timers = JarvisTimerService()
+        self.timers = timers
+
+        let executor = MacActionExecutor(
+            apps: appResolver,
+            delivery: delivery,
+            selectedText: selectedText,
+            clipboard: clipboard,
+            system: MacSystemActionService(),
+            files: BoundedFileSearchService(),
+            windows: MacWindowController(),
+            screen: screenCapture,
+            memory: database,
+            workflows: database,
+            media: MacMediaPlaybackController(),
+            screenAnalyzer: screenAnalyzer,
+            screenClick: MacScreenClickService(screen: screenCapture, resolver: screenClickResolver),
+            browser: browser,
+            timers: timers,
+            settings: settings
+        )
         permissionCenter = PermissionCenter()
         launchAtLogin = LaunchAtLoginManager()
         coordinator = AssistantCoordinator(
@@ -73,7 +108,8 @@ public final class AppEnvironment {
             executor: executor,
             policy: DefaultPermissionPolicy(),
             receiptStore: database,
-            settings: settings
+            settings: settings,
+            browser: browser
         )
         if settings.settings.launchAtLogin { _ = launchAtLogin.setEnabled(true) }
     }

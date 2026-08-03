@@ -17,8 +17,36 @@ public final class MacActionExecutor: ActionExecutor {
     private let spotify: SpotifyPlaybackController
     private let memory: MemoryStore
     private let workflows: WorkflowStore
+    private let browser: BrowserAutomationCoordinator?
+    private let timers: JarvisTimerService?
+    private let settings: SettingsStore?
     private let decoder = JSONDecoder()
-    public init(apps: AppResolver, delivery: TextDeliveryService, selectedText: SelectedTextProvider, clipboard: ClipboardService, system: SystemActionService, files: FileSearchService, windows: WindowController, screen: ScreenCaptureService, memory: MemoryStore, workflows: WorkflowStore, spotify: SpotifyPlaybackController = MacSpotifyPlaybackController(), media: MediaPlaybackController = MacMediaPlaybackController(), screenAnalyzer: ScreenAnalyzer = UnavailableScreenAnalyzer(), screenClick: ScreenClickService = UnavailableScreenClickService(), camera: CameraCaptureService = MacCameraCaptureService()) { self.apps = apps; self.delivery = delivery; self.selectedText = selectedText; self.clipboard = clipboard; self.system = system; self.files = files; self.windows = windows; self.screen = screen; self.screenClick = screenClick; self.camera = camera; self.memory = memory; self.workflows = workflows; self.spotify = spotify; self.media = media; self.screenAnalyzer = screenAnalyzer }
+    public init(
+        apps: AppResolver,
+        delivery: TextDeliveryService,
+        selectedText: SelectedTextProvider,
+        clipboard: ClipboardService,
+        system: SystemActionService,
+        files: FileSearchService,
+        windows: WindowController,
+        screen: ScreenCaptureService,
+        memory: MemoryStore,
+        workflows: WorkflowStore,
+        spotify: SpotifyPlaybackController = MacSpotifyPlaybackController(),
+        media: MediaPlaybackController = MacMediaPlaybackController(),
+        screenAnalyzer: ScreenAnalyzer = UnavailableScreenAnalyzer(),
+        screenClick: ScreenClickService = UnavailableScreenClickService(),
+        camera: CameraCaptureService = MacCameraCaptureService(),
+        browser: BrowserAutomationCoordinator? = nil,
+        timers: JarvisTimerService? = nil,
+        settings: SettingsStore? = nil
+    ) {
+        self.apps = apps; self.delivery = delivery; self.selectedText = selectedText; self.clipboard = clipboard
+        self.system = system; self.files = files; self.windows = windows; self.screen = screen
+        self.screenClick = screenClick; self.camera = camera; self.memory = memory; self.workflows = workflows
+        self.spotify = spotify; self.media = media; self.screenAnalyzer = screenAnalyzer
+        self.browser = browser; self.timers = timers; self.settings = settings
+    }
 
     public func execute(_ call: ToolCall, confirmed: Bool) async -> ActionReceipt {
         switch call.name {
@@ -194,6 +222,86 @@ public final class MacActionExecutor: ActionExecutor {
         case .sleepMac: return await system.perform(.sleep, confirmed: confirmed)
         case .restartMac: return await system.perform(.restart, confirmed: confirmed)
         case .shutDownMac: return await system.perform(.shutDown, confirmed: confirmed)
+        case .browserAutomate:
+            guard settingsEnabledBrowserAutomation() else {
+                return ActionReceipt(toolName: call.name, requestedTarget: "browser", success: false, verified: false, summary: "Browser Automation is disabled in Settings.", failureCategory: .denied)
+            }
+            guard let browser else {
+                return ActionReceipt(toolName: call.name, requestedTarget: "browser", success: false, verified: false, summary: "Browser automation is unavailable in this build.", failureCategory: .unsupported)
+            }
+            guard let args = decode(RequestArguments.self, call), !args.request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid(call) }
+            let classification = browser.classify(args.request)
+            if classification.decision == .simpleTool {
+                return ActionReceipt(toolName: call.name, requestedTarget: args.request, success: false, verified: false, summary: "Use open_url or web_search for this request. \(classification.reason)", failureCategory: .validation)
+            }
+            let result = browser.start(args.request)
+            if result.needsClarification {
+                return ActionReceipt(toolName: call.name, requestedTarget: args.request, success: false, verified: false, summary: result.message, failureCategory: .ambiguous)
+            }
+            return ActionReceipt(
+                toolName: call.name,
+                requestedTarget: args.request,
+                resolvedTarget: result.taskId.isEmpty ? nil : result.taskId,
+                success: result.started,
+                verified: result.started,
+                summary: result.message,
+                failureCategory: result.started ? .none : .unknown
+            )
+        case .browserActivateTab:
+            guard let browser else {
+                return ActionReceipt(toolName: call.name, requestedTarget: "tab", success: false, verified: false, summary: "Browser automation is unavailable in this build.", failureCategory: .unsupported)
+            }
+            guard let args = decode(SelectionArguments.self, call), !args.selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid(call) }
+            do {
+                let receipt = try await browser.activateExistingTab(selection: args.selection)
+                return ActionReceipt(toolName: call.name, requestedTarget: args.selection, resolvedTarget: receipt.afterUrl, success: receipt.ok, verified: receipt.ok, summary: receipt.ok ? "Activated tab \(args.selection)." : (receipt.error.isEmpty ? "Could not activate that tab." : receipt.error), failureCategory: receipt.ok ? .none : .notFound)
+            } catch {
+                return ActionReceipt(toolName: call.name, requestedTarget: args.selection, success: false, verified: false, summary: error.localizedDescription, failureCategory: .unknown)
+            }
+        case .browserCancel:
+            guard let browser else {
+                return ActionReceipt(toolName: call.name, requestedTarget: "browser task", success: false, verified: false, summary: "No browser automation engine is available.", failureCategory: .unsupported)
+            }
+            let cancelled = await browser.cancel("Cancelled by user")
+            return ActionReceipt(toolName: call.name, requestedTarget: "browser task", success: cancelled, verified: cancelled, summary: cancelled ? "The browser task has been cancelled. No further browser actions will run." : "There was no active browser task to cancel.")
+        case .browserPause:
+            guard let browser else { return ActionReceipt(toolName: call.name, requestedTarget: "browser task", success: false, verified: false, summary: "No browser automation engine is available.", failureCategory: .unsupported) }
+            let paused = browser.pause()
+            return ActionReceipt(toolName: call.name, requestedTarget: "browser task", success: paused, verified: paused, summary: paused ? "Browser task paused." : "There was no active browser task to pause.")
+        case .browserResume:
+            guard let browser else { return ActionReceipt(toolName: call.name, requestedTarget: "browser task", success: false, verified: false, summary: "No browser automation engine is available.", failureCategory: .unsupported) }
+            let resumed = browser.resume()
+            return ActionReceipt(toolName: call.name, requestedTarget: "browser task", success: resumed, verified: resumed, summary: resumed ? "Browser task resumed." : "There was no paused browser task to resume.")
+        case .setTimer:
+            guard let timers else { return ActionReceipt(toolName: call.name, requestedTarget: "timer", success: false, verified: false, summary: "Timers are unavailable in this build.", failureCategory: .unsupported) }
+            guard let args = decode(TimerArguments.self, call), args.seconds > 0 else { return invalid(call) }
+            let snapshot = timers.start(duration: args.seconds, name: args.name ?? "")
+            return ActionReceipt(toolName: call.name, requestedTarget: snapshot.name, resolvedTarget: snapshot.id, success: true, verified: true, summary: "Started \(snapshot.name) for \(Int(args.seconds)) seconds.")
+        case .pauseTimer:
+            guard let timers else { return ActionReceipt(toolName: call.name, requestedTarget: "timer", success: false, verified: false, summary: "Timers are unavailable.", failureCategory: .unsupported) }
+            let name = decode(NameArguments.self, call)?.name
+            let ok = timers.pauseActive(name: name)
+            return ActionReceipt(toolName: call.name, requestedTarget: name ?? "timer", success: ok, verified: ok, summary: ok ? "Timer paused." : "No matching running timer was found.")
+        case .resumeTimer:
+            guard let timers else { return ActionReceipt(toolName: call.name, requestedTarget: "timer", success: false, verified: false, summary: "Timers are unavailable.", failureCategory: .unsupported) }
+            let name = decode(NameArguments.self, call)?.name
+            let ok = timers.resumeActive(name: name)
+            return ActionReceipt(toolName: call.name, requestedTarget: name ?? "timer", success: ok, verified: ok, summary: ok ? "Timer resumed." : "No matching paused timer was found.")
+        case .cancelTimer:
+            guard let timers else { return ActionReceipt(toolName: call.name, requestedTarget: "timer", success: false, verified: false, summary: "Timers are unavailable.", failureCategory: .unsupported) }
+            let name = decode(NameArguments.self, call)?.name ?? ""
+            let count = timers.cancel(name: name)
+            return ActionReceipt(toolName: call.name, requestedTarget: name.isEmpty ? "timer" : name, success: count > 0, verified: count > 0, summary: count > 0 ? "Timer cancelled." : "No matching timer was found.")
+        case .timerStatus:
+            guard let timers else { return ActionReceipt(toolName: call.name, requestedTarget: "timer", success: false, verified: false, summary: "Timers are unavailable.", failureCategory: .unsupported) }
+            let name = decode(NameArguments.self, call)?.name
+            let snapshots = timers.all()
+            let selected = name.flatMap { wanted in snapshots.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame } } ?? snapshots.first
+            guard let selected else {
+                return ActionReceipt(toolName: call.name, requestedTarget: name ?? "timer", success: false, verified: false, summary: "No active timers.", failureCategory: .notFound)
+            }
+            let seconds = Int(selected.remaining.rounded())
+            return ActionReceipt(toolName: call.name, requestedTarget: selected.name, success: true, verified: true, summary: "\(selected.name) is \(selected.state.rawValue) with \(seconds) seconds remaining.")
         default: return ActionReceipt(toolName: call.name, requestedTarget: "", success: false, verified: false, summary: "\(call.name.rawValue) is not implemented in this build.", failureCategory: .unsupported)
         }
     }
@@ -358,6 +466,7 @@ public final class MacActionExecutor: ActionExecutor {
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ call: ToolCall) -> T? { try? decoder.decode(type, from: Data(call.argumentsJSON.utf8)) }
+    private func settingsEnabledBrowserAutomation() -> Bool { settings?.settings.browserAutomationEnabled ?? true }
     public static func normalizedHTTPURL(from rawValue: String) -> URL? {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -385,6 +494,9 @@ private struct PlaylistArguments: Decodable { let reference: String }
 private struct ScreenQuestionArguments: Decodable { let question: String }
 private struct ScreenClickArguments: Decodable { let target: String }
 private struct ComposeEmailArguments: Decodable { let app: String?; let to: String; let subject: String; let body: String }
+private struct RequestArguments: Decodable { let request: String }
+private struct SelectionArguments: Decodable { let selection: String }
+private struct TimerArguments: Decodable { let seconds: Double; let name: String? }
 
 private struct BrowserTabTarget {
     let name: String

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ORISIS Browser Fixture — Practice Form</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; }
+    label { display: block; margin-top: 12px; }
+    input, select, textarea, button { margin-top: 4px; width: 100%; padding: 8px; box-sizing: border-box; }
+    .row { display: flex; gap: 12px; }
+    .row > * { flex: 1; }
+    #status { margin-top: 16px; min-height: 1.4em; }
+  </style>
+</head>
+<body>
+  <h1>Practice Form</h1>
+  <p>Deterministic local fixture for ORISIS browser automation tests. Do not submit real personal data.</p>
+  <form id="practice-form">
+    <label>Full name <input id="full-name" name="full_name" type="text" /></label>
+    <label>Email <input id="email" name="email" type="email" /></label>
+    <label>Notes <textarea id="notes" name="notes" rows="3"></textarea></label>
+    <div class="row">
+      <label>Role
+        <select id="role" name="role">
+          <option value="">Select…</option>
+          <option value="student">Student</option>
+          <option value="engineer">Engineer</option>
+          <option value="researcher">Researcher</option>
+        </select>
+      </label>
+      <label>Start date <input id="start-date" name="start_date" type="date" /></label>
+    </div>
+    <label><input id="subscribe" name="subscribe" type="checkbox" style="width:auto" /> Subscribe to updates</label>
+    <fieldset>
+      <legend>Preferred contact</legend>
+      <label><input type="radio" name="contact" value="email" style="width:auto" /> Email</label>
+      <label><input type="radio" name="contact" value="phone" style="width:auto" /> Phone</label>
+    </fieldset>
+    <label>Upload image <input id="upload" name="upload" type="file" accept="image/*" /></label>
+    <div class="row" style="margin-top:16px">
+      <button type="button" id="preview">Preview</button>
+      <button type="submit" id="submit">Submit</button>
+    </div>
+  </form>
+  <p id="status"></p>
+  <script>
+    const status = document.getElementById('status');
+    document.getElementById('preview').addEventListener('click', () => {
+      const name = document.getElementById('full-name').value;
+      const role = document.getElementById('role').value;
+      status.textContent = `Preview ready for ${name || 'unnamed'} (${role || 'no role'}). Not submitted.`;
+    });
+    document.getElementById('practice-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      status.textContent = 'Submitted successfully (fixture only).';
+    });
+  </script>
+</body>
+</html>

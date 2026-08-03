@@ -18,6 +18,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoExecuteRoutineActions: Bool
     public var wakePhraseEnabled: Bool
     public var launchAtLogin: Bool
+    public var browserAutomationEnabled: Bool
 
     public init(
         assistantName: String = "Orisis", provider: AIProvider = .gemini, deliveryMode: DeliveryMode = .typeIntoFocusedApp,
@@ -29,7 +30,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         geminiRealtimeModel: String = ModelCatalog.geminiDefaultRealtime,
         geminiResponsesModel: String = ModelCatalog.geminiDefaultResponses,
         autoExecuteRoutineActions: Bool = true, wakePhraseEnabled: Bool = false,
-        launchAtLogin: Bool = true
+        launchAtLogin: Bool = true,
+        browserAutomationEnabled: Bool = true
     ) {
         self.assistantName = assistantName; self.provider = provider; self.deliveryMode = deliveryMode
         self.dictationShortcut = dictationShortcut; self.smartWritingShortcut = smartWritingShortcut; self.jarvisShortcut = jarvisShortcut
@@ -37,11 +39,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.realtimeModel = realtimeModel; self.responsesModel = responsesModel; self.reasoningModel = reasoningModel
         self.geminiRealtimeModel = geminiRealtimeModel; self.geminiResponsesModel = geminiResponsesModel
         self.autoExecuteRoutineActions = autoExecuteRoutineActions; self.wakePhraseEnabled = wakePhraseEnabled; self.launchAtLogin = launchAtLogin
+        self.browserAutomationEnabled = browserAutomationEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
         case assistantName, provider, deliveryMode, dictationShortcut, smartWritingShortcut, jarvisShortcut, cancelShortcut, settingsShortcut
-        case realtimeModel, responsesModel, reasoningModel, geminiRealtimeModel, geminiResponsesModel, autoExecuteRoutineActions, wakePhraseEnabled, launchAtLogin
+        case realtimeModel, responsesModel, reasoningModel, geminiRealtimeModel, geminiResponsesModel, autoExecuteRoutineActions, wakePhraseEnabled, launchAtLogin, browserAutomationEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -62,6 +65,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoExecuteRoutineActions = try values.decodeIfPresent(Bool.self, forKey: .autoExecuteRoutineActions) ?? true
         wakePhraseEnabled = try values.decodeIfPresent(Bool.self, forKey: .wakePhraseEnabled) ?? false
         launchAtLogin = try values.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true
+        browserAutomationEnabled = try values.decodeIfPresent(Bool.self, forKey: .browserAutomationEnabled) ?? true
     }
 }
 

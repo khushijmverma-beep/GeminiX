@@ -21,3 +21,6 @@ Diagnostics/
 *.dmg
 *.zip
 !website/ORISIS-macOS-v0.1.9.zip
+
+.ref/
+Untitled/

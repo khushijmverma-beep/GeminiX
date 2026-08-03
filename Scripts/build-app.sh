@@ -19,6 +19,18 @@ cp "Sources/KeyboardWtfApp/Resources/Info.plist" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.yourname.keyboardwtf" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string keyboard.wtf" "$app/Contents/Info.plist"
 
+# Bundle the Chrome Helper so Settings can install a stable Load Unpacked copy.
+if [[ -d "$root/Extensions/orisis-chrome-helper" ]]; then
+  rm -rf "$app/Contents/Resources/orisis-chrome-helper"
+  cp -R "$root/Extensions/orisis-chrome-helper" "$app/Contents/Resources/orisis-chrome-helper"
+fi
+
+# Optional local fixtures for deterministic browser tests.
+if [[ -d "$root/Resources/BrowserFixtures" ]]; then
+  rm -rf "$app/Contents/Resources/BrowserFixtures"
+  cp -R "$root/Resources/BrowserFixtures" "$app/Contents/Resources/BrowserFixtures"
+fi
+
 # CODESIGN_IDENTITY may be set explicitly for a team or distribution build.
 # Otherwise choose the first locally available Apple Development certificate.
 identity="${CODESIGN_IDENTITY:-}"

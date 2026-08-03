@@ -21,6 +21,7 @@ let package = Package(
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Speech"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("UserNotifications"),
                 .linkedLibrary("sqlite3")
             ]
         ),

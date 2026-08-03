@@ -51,8 +51,9 @@ struct SettingsView: View {
                     HStack { Button("Apply hotkeys") { do { try environment.hotkeys.register(environment.settings.settings) } catch { keyStatus = error.localizedDescription } }; Spacer(); Text("Use Control + Option combinations.").font(.caption).foregroundStyle(.secondary) }
                 }.padding().tabItem { Label("Hotkeys", systemImage: "command") }
                 DataSettingsView(environment: environment).tabItem { Label("Data", systemImage: "externaldrive") }
+                BrowserHelperSettingsView(environment: environment).tabItem { Label("Browser", systemImage: "globe") }
                 PermissionSettingsView(center: environment.permissionCenter).tabItem { Label("Permissions", systemImage: "checkmark.shield") }
-            }.frame(width: 700, height: 500).onAppear { keyStatus = isConfigured(environment) ? "Configured" : "Not configured" }
+            }.frame(width: 720, height: 520).onAppear { keyStatus = isConfigured(environment) ? "Configured" : "Not configured" }
         } else { Text("keyboard.wtf could not start its local storage.").padding() }
     }
     @MainActor private func saveKey(_ environment: AppEnvironment) { do { try environment.credentials.save(apiKey: apiKey, for: environment.settings.settings.provider); apiKey = ""; keyStatus = "Configured" } catch { keyStatus = "Could not save key" } }
@@ -144,6 +145,76 @@ private struct LaunchAtLoginControl: View {
             Text(error ?? manager.detail).font(.caption).foregroundStyle(error == nil ? Color.secondary : Color.red)
             Spacer()
             Button("Refresh") { manager.refresh() }
+        }
+    }
+}
+
+private struct BrowserHelperSettingsView: View {
+    let environment: AppEnvironment
+    @State private var statusText = "Checking…"
+    @State private var helperPath = ""
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Toggle(
+                "Enable browser automation",
+                isOn: Binding(
+                    get: { environment.settings.settings.browserAutomationEnabled },
+                    set: { environment.settings.settings.browserAutomationEnabled = $0 }
+                )
+            )
+            Text(statusText).foregroundStyle(.secondary)
+            if !helperPath.isEmpty {
+                Text("Helper folder: \(helperPath)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if let error {
+                Text(error).foregroundStyle(.red).font(.caption)
+            }
+            HStack {
+                Button("Install / Reconnect Helper") { reconnect() }
+                Button("Reveal Helper Folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([BrowserNativeHostInstaller.installedExtensionDirectory])
+                }
+                Button("Refresh Status") { refresh() }
+                Spacer()
+            }
+            Text("1. Click Install / Reconnect Helper.\n2. Open Chrome → chrome://extensions → enable Developer mode.\n3. Load unpacked and choose the revealed helper folder.\n4. Keep a normal http(s) tab open so the helper can heartbeat.\n5. Version must stay \(BrowserHelperProtocol.version).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Browser automation reuses your existing Chrome window and profile. It never claims success from planner text alone, pauses before checkout/submit/payment, and does not bypass CAPTCHA or login walls.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .onAppear(perform: refresh)
+    }
+
+    private func reconnect() {
+        do {
+            _ = try BrowserNativeHostInstaller.register()
+            helperPath = BrowserNativeHostInstaller.installedExtensionDirectory.path
+            error = nil
+            refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func refresh() {
+        helperPath = BrowserNativeHostInstaller.installedExtensionDirectory.path
+        let status = environment.browserCoordinator.helperStatus
+        if status.commandChannelReady {
+            statusText = "Connected · helper \(status.serviceWorkerVersion) · tab \(status.tabId.map(String.init) ?? "—")"
+        } else if status.connected {
+            statusText = status.lastError.isEmpty ? "Helper connected, waiting for a fresh http(s) tab…" : status.lastError
+        } else if BrowserNativeHostInstaller.isRegistered {
+            statusText = "Native host registered. Load the unpacked Chrome Helper and open a normal webpage."
+        } else {
+            statusText = "Native host is not registered yet."
         }
     }
 }

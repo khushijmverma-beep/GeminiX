@@ -139,7 +139,15 @@ public protocol ActionReceiptStore: AnyObject { func append(_ receipt: ActionRec
 public protocol MemoryStore: AnyObject { func remember(key: String, value: String, sensitivity: MemorySensitivity) async throws; func search(_ query: String) async throws -> [MemoryItem]; func forget(key: String) async throws -> Bool; func clear() async throws }
 public protocol WorkflowStore: AnyObject { func save(_ workflow: Workflow) async throws; func all() async throws -> [Workflow]; func delete(name: String) async throws -> Bool }
 public protocol WorkflowExecutor: AnyObject { func run(_ workflow: Workflow) async -> [ActionReceipt] }
-public protocol BrowserAutomationEngine: AnyObject { func checkAvailability() async -> Bool; func cancel() async }
+public protocol BrowserAutomationEngine: AnyObject {
+    func checkAvailability() async -> Bool
+    func cancel() async
+    func start(_ request: String) -> BrowserAutomationStartResult
+    func pause() -> Bool
+    func resume() -> Bool
+    func snapshot() -> BrowserAutomationSnapshot
+    var helperStatus: BrowserHelperStatus { get }
+}
 public protocol Clock { func now() -> Date }
 public protocol Logger { func info(_ event: String, metadata: [String: String]); func error(_ event: String, metadata: [String: String]) }
 

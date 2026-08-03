@@ -3,6 +3,15 @@ import KeyboardWtfCore
 import SwiftUI
 
 @main
+enum KeyboardWtfMain {
+    static func main() {
+        if BrowserNativeMessagingHost.isNativeHostInvocation(CommandLine.arguments) {
+            exit(BrowserNativeMessagingHost.run())
+        }
+        KeyboardWtfApp.main()
+    }
+}
+
 struct KeyboardWtfApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     var body: some Scene { Settings { SettingsView(environment: appDelegate.environment) } }
@@ -15,17 +24,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var overlay: OverlayPanelController?
     private var menuBar: MenuBarController?
     private var settingsWindow: NSWindow?
+    private var browserProgress: BrowserAutomationProgressPanelController?
+    private var timerPanel: TimerProgressPanelController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // This is a menu-bar agent with intentionally transient overlay panels,
-        // so it normally has no document window. Keep the process alive for
-        // global hotkeys and active Jarvis sessions when Spaces/displays change.
         ProcessInfo.processInfo.disableAutomaticTermination("keyboard.wtf menu bar assistant")
         do {
             let environment = try AppEnvironment(); self.environment = environment
             environment.presentSettings = { [weak self] in self?.showSettings() }
             overlay = OverlayPanelController(store: environment.state, coordinator: environment.coordinator)
             menuBar = MenuBarController(coordinator: environment.coordinator, openSettings: { [weak self] in self?.showSettings() })
+            browserProgress = BrowserAutomationProgressPanelController(coordinator: environment.browserCoordinator)
+            timerPanel = TimerProgressPanelController(timers: environment.timers)
             do { try environment.hotkeys.register(environment.settings.settings) }
             catch { environment.state.transition(to: AssistantSnapshot(phase: .error, title: "Hotkeys unavailable", detail: error.localizedDescription)) }
             showInitialSettingsIfNeeded()
@@ -42,12 +52,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "keyboard.wtf Settings"
+        window.title = "ORISIS Settings"
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: SettingsView(environment: environment))
         window.center()
