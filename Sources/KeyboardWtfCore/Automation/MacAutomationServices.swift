@@ -26,8 +26,28 @@ public final class MacAppResolver: AppResolver {
     public func open(_ candidate: AppCandidate) async -> ActionReceipt {
         let started = Date()
         guard isTrustedApplication(candidate.url) else { return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, success: false, verified: false, summary: "That app bundle is not in an approved Applications location.", startedAt: started, endedAt: Date(), failureCategory: .denied) }
-        let success = workspace.open(candidate.url)
-        return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: success, verified: success, summary: success ? "Opened \(candidate.name)." : "Could not open \(candidate.name).", startedAt: started, endedAt: Date(), failureCategory: success ? .none : .unknown)
+
+        // If the app is already running, focus it once instead of launching again.
+        // Repeated open_apps against Spotify/Chrome was stealing focus and glitching Orisis.
+        if let running = runningApplication(for: candidate) {
+            if workspace.frontmostApplication?.processIdentifier == running.processIdentifier {
+                return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: true, verified: true, summary: "\(candidate.name) is already open and focused.", startedAt: started, endedAt: Date())
+            }
+            let success = running.activate(options: [])
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            let verified = workspace.frontmostApplication?.processIdentifier == running.processIdentifier
+            return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: success, verified: verified, summary: success ? "Focused already-running \(candidate.name)." : "\(candidate.name) is running but could not be focused.", startedAt: started, endedAt: Date(), failureCategory: success ? .none : .permission, permissionBlocked: !success)
+        }
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        do {
+            let application = try await workspace.openApplication(at: candidate.url, configuration: configuration)
+            let verified = application.bundleIdentifier == candidate.bundleIdentifier || application.bundleURL?.standardizedFileURL == candidate.url.standardizedFileURL
+            return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: true, verified: verified, summary: "Opened \(candidate.name).", startedAt: started, endedAt: Date())
+        } catch {
+            return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: false, verified: false, summary: "Could not open \(candidate.name).", startedAt: started, endedAt: Date(), failureCategory: .unknown)
+        }
     }
 
     public func focus(_ candidate: AppCandidate) async -> ActionReceipt {
@@ -104,9 +124,17 @@ public final class MacSpotifyPlaybackController: SpotifyPlaybackController {
         guard workspace.urlForApplication(withBundleIdentifier: "com.spotify.client") != nil else {
             return ActionReceipt(toolName: .playSpotifyPlaylist, requestedTarget: reference, success: false, verified: false, summary: "Spotify is not installed on this Mac.", startedAt: started, endedAt: Date(), failureCategory: .notFound)
         }
+        // Prefer a background launch first so AppleScript `play track` does not
+        // need to activate Spotify into the foreground.
+        if !workspace.runningApplications.contains(where: { $0.bundleIdentifier == "com.spotify.client" }),
+           let url = workspace.urlForApplication(withBundleIdentifier: "com.spotify.client") {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            _ = try? await workspace.openApplication(at: url, configuration: configuration)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
         let source = """
         tell application id "com.spotify.client"
-            activate
             play track "\(playlistURI)"
         end tell
         """
@@ -117,7 +145,7 @@ public final class MacSpotifyPlaybackController: SpotifyPlaybackController {
         }
         try? await Task.sleep(nanoseconds: 180_000_000)
         let running = workspace.runningApplications.contains { $0.bundleIdentifier == "com.spotify.client" }
-        return ActionReceipt(toolName: .playSpotifyPlaylist, requestedTarget: reference, resolvedTarget: playlistURI, success: true, verified: running, summary: "Asked Spotify to play the playlist.", startedAt: started, endedAt: Date())
+        return ActionReceipt(toolName: .playSpotifyPlaylist, requestedTarget: reference, resolvedTarget: playlistURI, success: true, verified: running, summary: "Asked Spotify to play the playlist without stealing focus.", startedAt: started, endedAt: Date())
     }
 
     static func playlistURI(from reference: String) -> String? {
@@ -142,14 +170,14 @@ public final class MacMediaPlaybackController: MediaPlaybackController {
         let started = Date()
         if workspace.runningApplications.contains(where: { $0.bundleIdentifier == "com.spotify.client" }) {
             var error: NSDictionary?
+            // Avoid bringing Spotify to the front — that steals focus and can mute Orisis.
             let script = """
             tell application id "com.spotify.client"
-                activate
                 play
             end tell
             """
             if NSAppleScript(source: script)?.executeAndReturnError(&error) != nil {
-                return ActionReceipt(toolName: .playMedia, requestedTarget: "Spotify", resolvedTarget: "com.spotify.client", success: true, verified: true, summary: "Pressed Play in Spotify.", startedAt: started, endedAt: Date())
+                return ActionReceipt(toolName: .playMedia, requestedTarget: "Spotify", resolvedTarget: "com.spotify.client", success: true, verified: true, summary: "Pressed Play in Spotify without bringing it to the front.", startedAt: started, endedAt: Date())
             }
         }
 

@@ -61,6 +61,24 @@ final class KeyboardWtfCoreTests: XCTestCase {
         XCTAssertNil(MacSpotifyPlaybackController.playlistURI(from: "spotify:playlist:unsafe\" script"))
     }
 
+    func testMediaPlayScriptDoesNotActivateSpotify() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // KeyboardWtfCoreTests.swift parent
+            .deletingLastPathComponent() // KeyboardWtfCoreTests
+            .deletingLastPathComponent() // Tests
+            .appendingPathComponent("Sources/KeyboardWtfCore/Automation/MacAutomationServices.swift")
+        let source = try String(contentsOf: root, encoding: .utf8)
+        guard let mediaRange = source.range(of: "class MacMediaPlaybackController"),
+              let nextRange = source.range(of: "class BoundedFileSearchService", range: mediaRange.upperBound..<source.endIndex) else {
+            return XCTFail("Could not locate MacMediaPlaybackController in source")
+        }
+        let mediaSource = String(source[mediaRange.lowerBound..<nextRange.lowerBound])
+        XCTAssertTrue(mediaSource.contains("tell application id \"com.spotify.client\""))
+        XCTAssertTrue(mediaSource.contains("play"))
+        XCTAssertFalse(mediaSource.contains("\n                activate\n") || mediaSource.contains("activate\n"))
+        XCTAssertFalse(mediaSource.range(of: #"^\s*activate\s*$"#, options: .regularExpression) != nil)
+    }
+
     func testOpenURLNormalizesBareDomainsWithoutAllowingUnsafeSchemes() {
         XCTAssertEqual(MacActionExecutor.normalizedHTTPURL(from: "google.com")?.absoluteString, "https://google.com")
         XCTAssertEqual(MacActionExecutor.normalizedHTTPURL(from: "  https://www.google.com/path ")?.absoluteString, "https://www.google.com/path")

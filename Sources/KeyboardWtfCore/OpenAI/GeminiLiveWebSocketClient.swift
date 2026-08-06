@@ -17,6 +17,12 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
     private var sessionConfigured = false
     private var connectionError: AppError?
     private var toolNames = [String: String]()
+    /// Tracks an in-progress user utterance so incremental Gemini inputTranscription
+    /// events are mapped to start → deltas → stop once, instead of synthesizing a
+    /// full start/stop/complete cycle on every partial update (which was interrupting
+    /// Orisis speech and breaking later turns).
+    private var inputUtteranceActive = false
+    private var lastInputTranscript = ""
 
     public init(credentials: ProviderCredentialProvider, session: URLSession = .shared, logger: Logger = RedactingLogger()) {
         var continuation: AsyncStream<RealtimeEvent>.Continuation!
@@ -92,6 +98,8 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
         receiver?.cancel(); receiver = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         sessionConfigured = false; connectionError = nil; toolNames.removeAll()
+        inputUtteranceActive = false
+        lastInputTranscript = ""
         let oldContinuation = continuation
         oldContinuation.finish()
         logger.info("gemini.live.disconnected", metadata: [:])
@@ -157,16 +165,54 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
             }
         }
         if let input = content["inputTranscription"] as? [String: Any], let transcript = input["text"] as? String {
-            continuation.yield(.inputSpeechStarted)
-            continuation.yield(.inputTranscriptDelta(transcript))
-            continuation.yield(.inputSpeechStopped)
-            continuation.yield(.inputTranscriptCompleted(transcript))
+            emitInputTranscription(transcript, continuation: continuation)
         }
         if let output = content["outputTranscription"] as? [String: Any], let transcript = output["text"] as? String {
             continuation.yield(.outputTranscriptDelta(transcript))
         }
-        if content["interrupted"] as? Bool == true { continuation.yield(.inputSpeechStarted) }
-        if content["turnComplete"] as? Bool == true { continuation.yield(.responseDone) }
+        // Only treat an explicit model interruption as barge-in. Do not synthesize
+        // speech-started events from noisy partials while audio is playing.
+        if content["interrupted"] as? Bool == true {
+            finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
+            continuation.yield(.inputSpeechStarted)
+            inputUtteranceActive = true
+        }
+        if content["turnComplete"] as? Bool == true {
+            finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
+            continuation.yield(.responseDone)
+        }
+    }
+
+    private func emitInputTranscription(_ transcript: String, continuation: AsyncStream<RealtimeEvent>.Continuation) {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if !inputUtteranceActive {
+            inputUtteranceActive = true
+            lastInputTranscript = ""
+            continuation.yield(.inputSpeechStarted)
+        }
+
+        // Gemini often sends the cumulative transcript. Prefer the newest suffix
+        // so the coordinator sees meaningful growth without restarting the turn.
+        if trimmed.hasPrefix(lastInputTranscript), trimmed.count > lastInputTranscript.count {
+            let start = trimmed.index(trimmed.startIndex, offsetBy: lastInputTranscript.count)
+            let delta = String(trimmed[start...])
+            if !delta.isEmpty { continuation.yield(.inputTranscriptDelta(delta)) }
+        } else if trimmed != lastInputTranscript {
+            continuation.yield(.inputTranscriptDelta(trimmed))
+        }
+        lastInputTranscript = trimmed
+    }
+
+    private func finishInputUtteranceIfNeeded(continuation: AsyncStream<RealtimeEvent>.Continuation, finalTranscript: String) {
+        guard inputUtteranceActive else { return }
+        inputUtteranceActive = false
+        continuation.yield(.inputSpeechStopped)
+        if !finalTranscript.isEmpty {
+            continuation.yield(.inputTranscriptCompleted(finalTranscript))
+        }
+        lastInputTranscript = ""
     }
 
     private func send(_ object: [String: Any]) async throws {

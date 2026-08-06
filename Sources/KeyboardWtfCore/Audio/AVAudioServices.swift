@@ -80,11 +80,24 @@ public final class AVAudioPlayback: AudioPlaybackService {
             destination.update(from: source.assumingMemoryBound(to: Int16.self), count: Int(frames))
         }
         player.scheduleBuffer(buffer, completionHandler: nil)
+        if !engine.isRunning {
+            do { try engine.start() } catch {
+                prepared = false
+                logger.error("audio.playback_restart_failed", metadata: ["error": error.localizedDescription])
+                return
+            }
+        }
         if !player.isPlaying { player.play() }
         if !player.isPlaying { logger.error("audio.playback_did_not_start", metadata: [:]) }
     }
 
-    public func stop() { lock.lock(); player.stop(); lock.unlock() }
+    public func stop() {
+        lock.lock()
+        player.stop()
+        // Keep the engine attached/running so later speech does not need a cold restart
+        // after Spotify or another app briefly stole the output route.
+        lock.unlock()
+    }
 
     public var isMuted: Bool { lock.lock(); defer { lock.unlock() }; return muted }
     public func setMuted(_ muted: Bool) { lock.lock(); self.muted = muted; if muted { player.stop() }; lock.unlock() }
