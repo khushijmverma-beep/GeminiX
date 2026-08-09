@@ -23,6 +23,11 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
     /// Orisis speech and breaking later turns).
     private var inputUtteranceActive = false
     private var lastInputTranscript = ""
+    private var transcriptSettleTask: Task<Void, Never>?
+    private var forcedTurnEndSent = false
+    /// When Orisis is playing, drop mic uploads and echo transcriptions so the
+    /// Live API does not barge-in on its own voice and regenerate the same line.
+    private var assistantPlaybackActive = false
 
     public init(credentials: ProviderCredentialProvider, session: URLSession = .shared, logger: Logger = RedactingLogger()) {
         var continuation: AsyncStream<RealtimeEvent>.Continuation!
@@ -67,9 +72,23 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
     }
 
     public func appendAudio(_ data: Data) async throws {
+        guard !assistantPlaybackActive else { return }
         guard data.count <= 15 * 1_024 * 1_024 else { throw AppError.audio("Audio chunk exceeds Gemini Live limit.") }
         let downsampled = Self.downsample24kTo16k(data)
         try await send(["realtimeInput": ["audio": ["data": downsampled.base64EncodedString(), "mimeType": "audio/pcm;rate=16000"]]])
+    }
+
+    public func setAssistantPlaybackActive(_ active: Bool) {
+        assistantPlaybackActive = active
+        if active {
+            // Discard a half-open echo utterance without audioStreamEnd — sending
+            // stream end here would commit the echo as a new user turn.
+            transcriptSettleTask?.cancel()
+            transcriptSettleTask = nil
+            inputUtteranceActive = false
+            lastInputTranscript = ""
+            forcedTurnEndSent = false
+        }
     }
 
     public func sendText(_ text: String) async throws {
@@ -82,10 +101,17 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
         try await send(["toolResponse": ["functionResponses": [["id": callID, "name": name, "response": ["result": result]]]]])
     }
 
-    /// Gemini Live automatically begins the next turn after realtime input or
-    /// a tool response. This method intentionally remains a no-op for protocol
-    /// compatibility with the OpenAI adapter.
-    public func requestResponse() async throws {}
+    /// Forces Gemini to commit the current user turn. Used when room noise
+    /// (Spotify etc.) keeps automatic VAD from ending speech after a transcript.
+    public func requestResponse() async throws {
+        try await forceUserTurnEnd()
+    }
+
+    public func markUserActivityStart() async throws {}
+
+    public func markUserActivityEnd() async throws {
+        try await forceUserTurnEnd()
+    }
 
     public func interrupt() async {
         // The Live API performs server-side barge-in. The coordinator stops
@@ -100,9 +126,36 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
         sessionConfigured = false; connectionError = nil; toolNames.removeAll()
         inputUtteranceActive = false
         lastInputTranscript = ""
+        forcedTurnEndSent = false
+        assistantPlaybackActive = false
+        transcriptSettleTask?.cancel()
+        transcriptSettleTask = nil
         let oldContinuation = continuation
         oldContinuation.finish()
         logger.info("gemini.live.disconnected", metadata: [:])
+    }
+
+    private func forceUserTurnEnd() async throws {
+        guard !assistantPlaybackActive else { return }
+        // Do not commit ambient mumbles as a user turn.
+        guard SpokenIntentGate.isGroundableUtterance(lastInputTranscript) else {
+            transcriptSettleTask?.cancel()
+            transcriptSettleTask = nil
+            inputUtteranceActive = false
+            lastInputTranscript = ""
+            forcedTurnEndSent = false
+            return
+        }
+        guard sessionConfigured, inputUtteranceActive || !lastInputTranscript.isEmpty else { return }
+        guard !forcedTurnEndSent else {
+            finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
+            return
+        }
+        forcedTurnEndSent = true
+        // With automatic VAD enabled, audioStreamEnd commits the turn even when
+        // ambient audio would otherwise keep the mic "open".
+        try await send(["realtimeInput": ["audioStreamEnd": true]])
+        finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
     }
 
     private func disconnect(connectionID id: UUID) async {
@@ -173,22 +226,39 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
         // Only treat an explicit model interruption as barge-in. Do not synthesize
         // speech-started events from noisy partials while audio is playing.
         if content["interrupted"] as? Bool == true {
-            finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
-            continuation.yield(.inputSpeechStarted)
-            inputUtteranceActive = true
+            transcriptSettleTask?.cancel()
+            transcriptSettleTask = nil
+            if assistantPlaybackActive {
+                // Almost always speaker→mic echo. Do not open a new user turn
+                // that would force audioStreamEnd and make Gemini re-say the line.
+                inputUtteranceActive = false
+                lastInputTranscript = ""
+                forcedTurnEndSent = false
+            } else {
+                finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
+                continuation.yield(.inputSpeechStarted)
+                inputUtteranceActive = true
+                forcedTurnEndSent = false
+            }
         }
         if content["turnComplete"] as? Bool == true {
+            transcriptSettleTask?.cancel()
+            transcriptSettleTask = nil
             finishInputUtteranceIfNeeded(continuation: continuation, finalTranscript: lastInputTranscript)
+            forcedTurnEndSent = false
             continuation.yield(.responseDone)
         }
     }
 
     private func emitInputTranscription(_ transcript: String, continuation: AsyncStream<RealtimeEvent>.Continuation) {
+        // Ignore transcriptions of Orisis's own speakers while playback is active.
+        guard !assistantPlaybackActive else { return }
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         if !inputUtteranceActive {
             inputUtteranceActive = true
+            forcedTurnEndSent = false
             lastInputTranscript = ""
             continuation.yield(.inputSpeechStarted)
         }
@@ -203,6 +273,18 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
             continuation.yield(.inputTranscriptDelta(trimmed))
         }
         lastInputTranscript = trimmed
+        scheduleTranscriptSettledEnd()
+    }
+
+    /// When the transcript stops growing, force the user turn to end even if
+    /// Spotify/room noise keeps automatic VAD from detecting silence.
+    private func scheduleTranscriptSettledEnd() {
+        transcriptSettleTask?.cancel()
+        transcriptSettleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            try? await self?.forceUserTurnEnd()
+        }
     }
 
     private func finishInputUtteranceIfNeeded(continuation: AsyncStream<RealtimeEvent>.Continuation, finalTranscript: String) {
@@ -247,15 +329,14 @@ public final class GeminiLiveWebSocketClient: OpenAIRealtimeClient {
             "generationConfig": ["responseModalities": ["AUDIO"]],
             "inputAudioTranscription": [:],
             "outputAudioTranscription": [:],
-            // Keep the server VAD tolerant of natural pauses.  This avoids
-            // turning a brief breath or room sound into a separate turn while
-            // retaining Gemini's automatic barge-in behavior.
+            // Prefer fewer false starts from room noise/TV; client still commits
+            // a turn after a settled clear transcript when ambient audio lingers.
             "realtimeInputConfig": [
                 "automaticActivityDetection": [
                     "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
-                    "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
-                    "prefixPaddingMs": 300,
-                    "silenceDurationMs": 700
+                    "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH",
+                    "prefixPaddingMs": 200,
+                    "silenceDurationMs": 650
                 ]
             ],
             "systemInstruction": ["parts": [["text": configuration.instructions]]]

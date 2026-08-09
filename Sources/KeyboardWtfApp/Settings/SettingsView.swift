@@ -221,5 +221,72 @@ private struct BrowserHelperSettingsView: View {
 
 private struct PermissionSettingsView: View {
     @ObservedObject var center: PermissionCenter
-    var body: some View { VStack(alignment: .leading) { List(center.records) { record in HStack { VStack(alignment: .leading) { Text(record.kind.rawValue).textCase(.uppercase); Text(record.detail).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(record.status.rawValue).foregroundStyle(record.status == .authorized ? .green : .secondary) } }; HStack { Button("Refresh") { center.refresh() }; Button("Accessibility") { center.openAccessibilitySettings() }; Button("Screen Recording") { center.openScreenRecordingSettings() }; Spacer() } }.padding() }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Permissions")
+                .font(.title2.weight(.semibold))
+            Text("Every local rebuild creates a new ad-hoc signature. System Settings can still show an old keyboard.wtf row as allowed while this running copy is not trusted yet.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !center.runningAppPath.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("This running copy")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(center.runningAppPath)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            List(center.records) { record in
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(record.kind.rawValue).textCase(.uppercase)
+                        Text(record.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(statusLabel(record.status))
+                        .foregroundStyle(record.status == .authorized ? .green : .orange)
+                }
+            }
+            .frame(minHeight: 240)
+
+            if !center.accessibilityHint.isEmpty {
+                Text(center.accessibilityHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Button("Refresh") { center.refresh() }
+                Button("Request Accessibility") { _ = center.requestAccessibilityAccess() }
+                Button("Request Screen Recording") { _ = center.requestScreenRecordingAccess() }
+                Button("Request Microphone") { center.requestMicrophoneAccess() }
+                Spacer()
+                Button("Accessibility Settings") { center.openAccessibilitySettings() }
+                Button("Screen Recording Settings") { center.openScreenRecordingSettings() }
+            }
+        }
+        .padding()
+        .onAppear { center.refresh() }
+    }
+
+    private func statusLabel(_ status: PermissionStatus) -> String {
+        switch status {
+        case .authorized: return "allowed"
+        case .denied: return "not trusted yet"
+        case .notDetermined: return "not asked"
+        case .restricted: return "restricted"
+        case .unavailable: return "unavailable"
+        case .unknown: return "unknown"
+        }
+    }
 }

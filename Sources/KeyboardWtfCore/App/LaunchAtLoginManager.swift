@@ -26,15 +26,16 @@ public final class LaunchAtLoginManager: ObservableObject {
     }
 
     public func refresh() {
+        let path = Bundle.main.bundlePath
         switch SMAppService.mainApp.status {
         case .enabled:
-            detail = "Enabled — keyboard.wtf will start when you sign in."
+            detail = "Enabled — starts this copy at login:\n\(path)"
         case .requiresApproval:
             detail = "macOS needs approval in System Settings → General → Login Items."
         case .notRegistered:
             detail = "Not enabled at login."
         case .notFound:
-            detail = "Install the app in Applications, then enable Launch at Login."
+            detail = "Install the app in ~/Applications, then enable Launch at Login."
         @unknown default:
             detail = "Login-item status is unavailable."
         }

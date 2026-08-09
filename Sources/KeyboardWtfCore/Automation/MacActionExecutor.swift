@@ -317,14 +317,16 @@ public final class MacActionExecutor: ActionExecutor {
     private func composeEmail(_ args: ComposeEmailArguments) async -> ActionReceipt {
         let started = Date()
         let requestedApp = args.app?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let useGmail = requestedApp.isEmpty || requestedApp.localizedCaseInsensitiveContains("gmail") || requestedApp.localizedCaseInsensitiveContains("gmail.com")
-        let appName = useGmail ? "Gmail" : requestedApp
+        let useGmail = requestedApp.isEmpty
+            || requestedApp.localizedCaseInsensitiveContains("gmail")
+            || requestedApp.localizedCaseInsensitiveContains("gmail.com")
+            || requestedApp.localizedCaseInsensitiveContains("chrome")
+        let appName = useGmail ? "Gmail in Google Chrome" : requestedApp
         var opened = false
         if useGmail {
-            // Gmail's compose deep link avoids the old vision/API retry loop,
-            // which could make a draft appear frozen while waiting for a
-            // screenshot or a denied Screen Recording permission.
-            opened = NSWorkspace.shared.open(Self.gmailComposeURL)
+            // Always open mail.google.com compose in Google Chrome unless the user
+            // named a different mail app. Do not use the system default browser.
+            opened = await openGmailComposeInChrome()
         } else {
             switch await apps.resolve(appName) {
             case let .resolved(candidate):
@@ -339,8 +341,8 @@ public final class MacActionExecutor: ActionExecutor {
                 return composeFailure(args.to, "I could not find the email app \(appName).", started: started, category: .notFound)
             }
         }
-        guard opened else { return composeFailure(args.to, "I could not open \(appName).", started: started, category: .unknown) }
-        try? await Task.sleep(nanoseconds: useGmail ? 1_400_000_000 : 700_000_000)
+        guard opened else { return composeFailure(args.to, "I could not open \(appName). Install Google Chrome or say which mail app to use.", started: started, category: .unknown) }
+        try? await Task.sleep(nanoseconds: useGmail ? 2_200_000_000 : 700_000_000)
 
         if !useGmail {
             let compose = await clickScreenWithRetry(target: "Compose button or New Message button", attempts: 4)
@@ -389,13 +391,48 @@ public final class MacActionExecutor: ActionExecutor {
         }
         let body = await delivery.deliver(args.body, mode: .typeIntoFocusedApp)
         guard body.success else { return composeFailure(args.to, body.summary, started: started, category: body.failureCategory, permissionBlocked: body.permissionBlocked) }
-        return ActionReceipt(toolName: .composeEmail, requestedTarget: args.to, resolvedTarget: appName, success: true, verified: true, summary: "Draft is ready in Gmail: To \(args.to), Subject \(args.subject.isEmpty ? "(no subject)" : args.subject), and the message body are filled. It remains open and unsent. Say ‘send it’ if you want to send it; I will ask for confirmation first.", startedAt: started, endedAt: Date())
+        return ActionReceipt(toolName: .composeEmail, requestedTarget: args.to, resolvedTarget: appName, success: true, verified: true, summary: "Draft is ready in Gmail (Google Chrome): To \(args.to), Subject \(args.subject.isEmpty ? "(no subject)" : args.subject), and the message body are filled. It remains open and unsent so you can check it. Say ‘send it’ if you want me to send it; I will ask for confirmation first.", startedAt: started, endedAt: Date())
     }
 
-    /// Gmail's compose route opens an authenticated compose window directly.
-    /// Keeping this as a stable URL avoids screen-vision retries for the most
-    /// common email workflow.
-    public static var gmailComposeURL: URL { URL(string: "https://mail.google.com/mail/u/0/#compose")! }
+    /// Opens Gmail's authenticated compose window in Google Chrome specifically.
+    /// Prefers Chrome AppleScript/openLocation so the draft stays in the user's
+    /// logged-in Chrome profile rather than the system default browser.
+    public static var gmailComposeURL: URL { URL(string: "https://mail.google.com/mail/u/0/#inbox?compose=new")! }
+    public static var gmailInboxURL: URL { URL(string: "https://mail.google.com/mail/u/0/#inbox")! }
+    public static let googleChromeBundleID = "com.google.Chrome"
+
+    private func openGmailComposeInChrome() async -> Bool {
+        if await openURLInChrome(Self.gmailComposeURL) { return true }
+        // Fallback: open inbox in Chrome, then try the Compose control once.
+        guard await openURLInChrome(Self.gmailInboxURL) else { return false }
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        let compose = await clickScreenWithRetry(target: "Gmail Compose button", attempts: 3)
+        return compose.success
+    }
+
+    private func openURLInChrome(_ url: URL) async -> Bool {
+        if let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.googleChromeBundleID) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            let opened: Bool = await withCheckedContinuation { continuation in
+                NSWorkspace.shared.open([url], withApplicationAt: chromeURL, configuration: configuration) { _, error in
+                    continuation.resume(returning: error == nil)
+                }
+            }
+            if opened { return true }
+        }
+        // AppleScript fallback uses the user's Chrome and respects Automation permissions.
+        let script = """
+        tell application id "\(Self.googleChromeBundleID)"
+            activate
+            open location "\(url.absoluteString)"
+        end tell
+        """
+        return await Task.detached {
+            var error: NSDictionary?
+            return NSAppleScript(source: script)?.executeAndReturnError(&error) != nil
+        }.value
+    }
 
     private func sendEmail() async -> ActionReceipt {
         let started = Date()

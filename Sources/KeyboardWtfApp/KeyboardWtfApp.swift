@@ -38,6 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             timerPanel = TimerProgressPanelController(timers: environment.timers)
             do { try environment.hotkeys.register(environment.settings.settings) }
             catch { environment.state.transition(to: AssistantSnapshot(phase: .error, title: "Hotkeys unavailable", detail: error.localizedDescription)) }
+            // Ad-hoc rebuilds often leave a stale Accessibility row that no longer
+            // matches this binary. Prompt so macOS attaches trust to THIS copy.
+            environment.permissionCenter.promptForMissingLaunchPermissions()
             showInitialSettingsIfNeeded()
         } catch {
             environment = nil

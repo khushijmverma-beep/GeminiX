@@ -49,6 +49,59 @@ final class KeyboardWtfCoreTests: XCTestCase {
         XCTAssertEqual(AppSettings().geminiRealtimeModel, ModelCatalog.geminiDefaultRealtime)
     }
 
+    func testSpokenConfirmationForOpeningSpotify() {
+        let call = ToolCall(id: "1", name: .openApp, argumentsJSON: #"{"name":"Spotify"}"#)
+        XCTAssertEqual(SpokenTaskConfirmation.phrase(for: [call]), "Sure, opening Spotify for you now.")
+        let multi = ToolCall(id: "2", name: .openApps, argumentsJSON: #"{"names":"Spotify, Google Chrome"}"#)
+        XCTAssertEqual(SpokenTaskConfirmation.phrase(for: [multi]), "Sure, opening Spotify and Google Chrome for you now.")
+        XCTAssertEqual(SpokenTaskConfirmation.phrase(for: [ToolCall(id: "3", name: .takeScreenshot, argumentsJSON: "{}")]), "Sure, doing that for you now.")
+    }
+
+    func testSpokenIntentGateBlocksAmbientTimerAndSearch() {
+        let timer = ToolCall(id: "1", name: .setTimer, argumentsJSON: #"{"seconds":600,"name":"cookies"}"#)
+        XCTAssertFalse(SpokenIntentGate.allows(timer, userTranscript: "cookies"))
+        XCTAssertFalse(SpokenIntentGate.allows(timer, userTranscript: ""))
+        XCTAssertTrue(SpokenIntentGate.allows(timer, userTranscript: "set a 10 minute timer"))
+
+        let search = ToolCall(id: "2", name: .webSearch, argumentsJSON: #"{"query":"meaning of user request in Hindi: Tu único amigo"}"#)
+        XCTAssertFalse(SpokenIntentGate.allows(search, userTranscript: "tu unico amigo en guna yala"))
+        XCTAssertFalse(SpokenIntentGate.allows(search, userTranscript: "search something"))
+        // Hallucinated meta-query is always blocked.
+        XCTAssertFalse(SpokenIntentGate.allows(search, userTranscript: "please search google for dogs"))
+
+        let realSearch = ToolCall(id: "3", name: .webSearch, argumentsJSON: #"{"query":"cute puppies"}"#)
+        XCTAssertTrue(SpokenIntentGate.allows(realSearch, userTranscript: "search for cute puppies"))
+
+        let open = ToolCall(id: "4", name: .openApp, argumentsJSON: #"{"name":"Spotify"}"#)
+        XCTAssertTrue(SpokenIntentGate.allows(open, userTranscript: "open Spotify"))
+        XCTAssertFalse(SpokenIntentGate.allows(open, userTranscript: "background noise"))
+    }
+
+    func testTaskProgressPhraseSaysOpeningUp() {
+        let spotify = ToolCall(id: "1", name: .openApp, argumentsJSON: #"{"name":"Spotify"}"#)
+        XCTAssertEqual(TaskProgressPhrase.phrase(for: spotify), "Opening up Spotify")
+        let search = ToolCall(id: "2", name: .webSearch, argumentsJSON: #"{"query":"YouTube"}"#)
+        XCTAssertEqual(TaskProgressPhrase.phrase(for: search), "Searching for YouTube")
+        let multi = [
+            ToolCall(id: "3", name: .openApp, argumentsJSON: #"{"name":"Spotify"}"#),
+            ToolCall(id: "4", name: .openApp, argumentsJSON: #"{"name":"Google Chrome"}"#)
+        ]
+        XCTAssertEqual(TaskProgressPhrase.phrase(for: multi), "Opening up Spotify and Google Chrome")
+        XCTAssertEqual(TaskProgressPhrase.phrase(fromUserRequest: "Can you open up Spotify"), "Opening up Spotify")
+    }
+
+    func testToolDedupingTreatsOpenAppVariantsAsSameIntent() {
+        let open = ToolCall(id: "1", name: .openApp, argumentsJSON: #"{"name":"Spotify"}"#)
+        let focus = ToolCall(id: "2", name: .focusApp, argumentsJSON: #"{"name":"spotify"}"#)
+        let batch = ToolCall(id: "3", name: .openApps, argumentsJSON: #"{"names":"Spotify, Chrome"}"#)
+        XCTAssertEqual(ToolDeduping.keys(for: open), ["open:spotify"])
+        XCTAssertEqual(ToolDeduping.keys(for: focus), ["open:spotify"])
+        XCTAssertEqual(Set(ToolDeduping.keys(for: batch)), Set(["open:spotify", "open:chrome"]))
+        let searchA = ToolCall(id: "4", name: .webSearch, argumentsJSON: #"{"query":"YouTube"}"#)
+        let searchB = ToolCall(id: "5", name: .webSearch, argumentsJSON: #"{"query":" youtube "}"#)
+        XCTAssertEqual(ToolDeduping.keys(for: searchA), ToolDeduping.keys(for: searchB))
+    }
+
     func testSpotifyPlaylistLinkNormalizesToSafeURI() {
         XCTAssertEqual(
             MacSpotifyPlaybackController.playlistURI(from: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=test"),
@@ -103,9 +156,15 @@ final class KeyboardWtfCoreTests: XCTestCase {
     }
 
     func testGmailDraftUsesComposeDeepLinkAndSendIsConfirmationGated() {
-        XCTAssertEqual(MacActionExecutor.gmailComposeURL.absoluteString, "https://mail.google.com/mail/u/0/#compose")
+        XCTAssertEqual(MacActionExecutor.gmailComposeURL.absoluteString, "https://mail.google.com/mail/u/0/#inbox?compose=new")
+        XCTAssertEqual(MacActionExecutor.gmailInboxURL.absoluteString, "https://mail.google.com/mail/u/0/#inbox")
+        XCTAssertEqual(MacActionExecutor.googleChromeBundleID, "com.google.Chrome")
         XCTAssertTrue(DefaultPermissionPolicy().requiresConfirmation(for: .sendEmail))
         XCTAssertFalse(DefaultPermissionPolicy().requiresConfirmation(for: .composeEmail))
+    }
+
+    func testScreenClickRejectsLowConfidenceMatches() {
+        XCTAssertEqual(MacScreenClickService.minimumConfidence, 0.62, accuracy: 0.001)
     }
 
     func testHotkeyNormalizationRepairsMalformedValues() {
@@ -238,6 +297,9 @@ final class KeyboardWtfCoreTests: XCTestCase {
         let realtime = TestRealtimeClient()
         let executor = TestActionExecutor()
         let selectedText = TestSelectedTextProvider()
+        let settings = SettingsStore()
+        // OpenAI Realtime must wait for response.done; Gemini executes earlier.
+        settings.settings.provider = .openAI
         let coordinator = AssistantCoordinator(
             state: ObservableAssistantStateStore(),
             audioCapture: TestAudioCapture(),
@@ -251,7 +313,7 @@ final class KeyboardWtfCoreTests: XCTestCase {
             executor: executor,
             policy: DefaultPermissionPolicy(),
             receiptStore: TestReceiptStore(),
-            settings: SettingsStore()
+            settings: settings
         )
 
         await coordinator.start(mode: .jarvis)
@@ -306,6 +368,40 @@ final class KeyboardWtfCoreTests: XCTestCase {
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(playback.stopCount, baselineStopCount + 1)
         XCTAssertTrue(realtime.eventsSent.contains("interrupt"))
+        await coordinator.cancel()
+    }
+
+    @MainActor
+    func testJarvisDoesNotInterruptOnSpokenEcho() async throws {
+        let realtime = TestRealtimeClient()
+        let playback = TestAudioPlayback()
+        let selectedText = TestSelectedTextProvider()
+        let coordinator = AssistantCoordinator(
+            state: ObservableAssistantStateStore(),
+            audioCapture: TestAudioCapture(),
+            audioPlayback: playback,
+            recognizer: TestSpeechRecognizer(),
+            responses: TestResponsesClient(),
+            realtime: realtime,
+            delivery: TextDeliveryService(selectedText: selectedText, clipboard: TestClipboard()),
+            selectedText: selectedText,
+            tools: DefaultToolRegistry(),
+            executor: TestActionExecutor(),
+            policy: DefaultPermissionPolicy(),
+            receiptStore: TestReceiptStore(),
+            settings: SettingsStore()
+        )
+
+        await coordinator.start(mode: .jarvis)
+        let baselineStopCount = playback.stopCount
+        realtime.emit(.outputAudio(Data(repeating: 0, count: 4_800)))
+        realtime.emit(.outputTranscriptDelta("Sure, opening Spotify for you now."))
+        realtime.emit(.inputSpeechStarted)
+        realtime.emit(.inputTranscriptDelta("Sure, opening Spotify for you now."))
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(playback.stopCount, baselineStopCount)
+        XCTAssertFalse(realtime.eventsSent.contains("interrupt"))
+        XCTAssertFalse(realtime.eventsSent.contains("response.create"))
         await coordinator.cancel()
     }
 

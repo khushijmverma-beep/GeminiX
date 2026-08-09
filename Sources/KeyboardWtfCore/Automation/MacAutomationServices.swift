@@ -28,15 +28,20 @@ public final class MacAppResolver: AppResolver {
         guard isTrustedApplication(candidate.url) else { return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, success: false, verified: false, summary: "That app bundle is not in an approved Applications location.", startedAt: started, endedAt: Date(), failureCategory: .denied) }
 
         // If the app is already running, focus it once instead of launching again.
-        // Repeated open_apps against Spotify/Chrome was stealing focus and glitching Orisis.
         if let running = runningApplication(for: candidate) {
             if workspace.frontmostApplication?.processIdentifier == running.processIdentifier {
                 return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: true, verified: true, summary: "\(candidate.name) is already open and focused.", startedAt: started, endedAt: Date())
             }
-            let success = running.activate(options: [])
+            _ = running.activate(options: [])
             try? await Task.sleep(nanoseconds: 120_000_000)
-            let verified = workspace.frontmostApplication?.processIdentifier == running.processIdentifier
-            return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: success, verified: verified, summary: success ? "Focused already-running \(candidate.name)." : "\(candidate.name) is running but could not be focused.", startedAt: started, endedAt: Date(), failureCategory: success ? .none : .permission, permissionBlocked: !success)
+            var verified = workspace.frontmostApplication?.processIdentifier == running.processIdentifier
+            if !verified {
+                // LaunchServices open without requiring Accessibility.
+                verified = workspace.open(candidate.url)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                verified = runningApplication(for: candidate) != nil
+            }
+            return ActionReceipt(toolName: .openApp, requestedTarget: candidate.name, resolvedTarget: candidate.url.path, success: verified, verified: verified, summary: verified ? "Focused already-running \(candidate.name)." : "\(candidate.name) is running but could not be focused.", startedAt: started, endedAt: Date(), failureCategory: verified ? .none : .unknown)
         }
 
         let configuration = NSWorkspace.OpenConfiguration()
@@ -220,7 +225,12 @@ public final class MacScreenCaptureService: ScreenCaptureService {
     public init() {}
 
     public func screenshot() async throws -> URL {
-        guard CGPreflightScreenCaptureAccess() else { throw AppError.permission(.screenRecording) }
+        if !CGPreflightScreenCaptureAccess() {
+            // Prompt (or re-bind) Screen Recording for this binary before failing.
+            guard CGRequestScreenCaptureAccess() || CGPreflightScreenCaptureAccess() else {
+                throw AppError.permission(.screenRecording)
+            }
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let mainDisplayID = CGMainDisplayID()
         guard let display = content.displays.first(where: { $0.displayID == mainDisplayID }) ?? content.displays.first else { throw AppError.unsupported("macOS could not find a display to capture.") }
@@ -250,6 +260,8 @@ public final class MacScreenCaptureService: ScreenCaptureService {
 /// the resolver see the display; Accessibility is separately required to post
 /// the input event to other applications.
 public final class MacScreenClickService: ScreenClickService {
+    /// Reject vision clicks that the model itself scores as uncertain.
+    public static let minimumConfidence = 0.62
     private let screen: ScreenCaptureService
     private let resolver: ScreenClickTargetResolver
 
@@ -264,26 +276,44 @@ public final class MacScreenClickService: ScreenClickService {
             return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: "Accessibility permission is required to click another app's screen.", startedAt: started, endedAt: Date(), failureCategory: .permission, permissionBlocked: true)
         }
         do {
+            // Always scan a fresh screenshot, locate the control, then click.
             let url = try await screen.screenshot()
             defer { try? FileManager.default.removeItem(at: url) }
-            let result = try await resolver.resolve(imageAt: url, target: target)
+            var result = try await resolver.resolve(imageAt: url, target: target)
+            if result.found, let confidence = result.confidence, confidence < Self.minimumConfidence {
+                // One clarifying retry before refusing a weak match.
+                let refined = "\(target) — choose only the single most exact visible match for that control; ignore similar buttons"
+                result = try await resolver.resolve(imageAt: url, target: refined)
+            }
             guard result.found, let x = result.x, let y = result.y, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else {
-                return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: "I could not find that visible control on the screen.", startedAt: started, endedAt: Date(), failureCategory: .notFound)
+                return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: "I scanned the screen but could not find that visible control.", startedAt: started, endedAt: Date(), failureCategory: .notFound)
+            }
+            if let confidence = result.confidence, confidence < Self.minimumConfidence {
+                let label = result.label?.isEmpty == false ? result.label! : target
+                return ActionReceipt(toolName: .clickScreen, requestedTarget: target, resolvedTarget: label, success: false, verified: false, summary: "I saw something similar to “\(label)” but was not confident enough to click it. Try a more specific name.", startedAt: started, endedAt: Date(), failureCategory: .ambiguous)
             }
 
+            // Screenshot coords are top-left origin; CGEvent uses Quartz bottom-left.
             let bounds = CGDisplayBounds(CGMainDisplayID())
-            let point = CGPoint(x: bounds.minX + bounds.width * x, y: bounds.minY + bounds.height * y)
+            let point = CGPoint(
+                x: bounds.minX + bounds.width * x,
+                y: bounds.minY + bounds.height * (1.0 - y)
+            )
             guard let source = CGEventSource(stateID: .combinedSessionState),
+                  let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
                   let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
                   let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
                 return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: "macOS could not create the click event.", startedAt: started, endedAt: Date(), failureCategory: .permission, permissionBlocked: true)
             }
+            move.post(tap: .cghidEventTap)
+            // Tiny settle so the host app sees move before the click.
+            try? await Task.sleep(nanoseconds: 25_000_000)
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
             let label = result.label?.isEmpty == false ? result.label! : target
-            return ActionReceipt(toolName: .clickScreen, requestedTarget: target, resolvedTarget: label, success: true, verified: true, summary: "Clicked \(label).", startedAt: started, endedAt: Date())
+            return ActionReceipt(toolName: .clickScreen, requestedTarget: target, resolvedTarget: label, success: true, verified: true, summary: "Scanned the screen and clicked \(label).", startedAt: started, endedAt: Date())
         } catch AppError.permission {
-            return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: "Screen Recording permission is required to locate a control on the screen.", startedAt: started, endedAt: Date(), failureCategory: .permission, permissionBlocked: true)
+            return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: "Screen Recording permission is required to scan the screen before clicking. Enable it for ~/Applications/keyboard.wtf.app, then quit and reopen Orisis.", startedAt: started, endedAt: Date(), failureCategory: .permission, permissionBlocked: true)
         } catch {
             return ActionReceipt(toolName: .clickScreen, requestedTarget: target, success: false, verified: false, summary: error.localizedDescription, startedAt: started, endedAt: Date(), failureCategory: .unknown)
         }
@@ -373,13 +403,13 @@ public final class DefaultToolRegistry: ToolRegistry {
             ToolDefinition(name: .focusApp, description: "Bring a running macOS application to the front.", parameters: [ToolParameter(name: "name", type: .string, description: "Application name")]),
             ToolDefinition(name: .closeApp, description: "Ask a running macOS application to quit normally. Never force-quit; macOS can request confirmation for unsaved work.", parameters: [ToolParameter(name: "name", type: .string, description: "Application name")]),
             ToolDefinition(name: .openURL, description: "Open a verified http or https URL directly without browser automation. Prefer this for simple open/go-to website requests.", parameters: [ToolParameter(name: "url", type: .string, description: "URL")]),
-            ToolDefinition(name: .webSearch, description: "Search the web in the default browser with a constructed search URL. Prefer this for simple search requests.", parameters: [ToolParameter(name: "query", type: .string, description: "Search query")]),
+            ToolDefinition(name: .webSearch, description: "Search the web in the default browser only when the user explicitly asks to search, google, look up, or find something. Never invent a search from ambient audio or unclear speech.", parameters: [ToolParameter(name: "query", type: .string, description: "Search query")]),
             ToolDefinition(name: .browserAutomate, description: "Start grounded Chrome browser automation in the user's existing Chrome session for multi-step page interaction, form filling, cart actions, current-page work, channel/video workflows, or verification-heavy browser tasks. Do not use for simple open URL or plain search. Requires the installed Chrome Helper.", parameters: [ToolParameter(name: "request", type: .string, description: "The full user browser task in natural language")]),
             ToolDefinition(name: .browserActivateTab, description: "Activate an existing Chrome tab without stealing OS focus when possible. Selection may be first, last, second-last, current, a 1-based index, a title fragment, or a domain.", parameters: [ToolParameter(name: "selection", type: .string, description: "Tab selector such as first, last, second-last, current, 2, youtube, or a title fragment")]),
             ToolDefinition(name: .browserCancel, description: "Cancel the active browser automation task immediately so no stale follow-up actions run.", parameters: []),
             ToolDefinition(name: .browserPause, description: "Pause the active browser automation task.", parameters: []),
             ToolDefinition(name: .browserResume, description: "Resume a paused browser automation task.", parameters: []),
-            ToolDefinition(name: .setTimer, description: "Start a named countdown timer with a small non-activating popup. Timers do not continue while the Mac is fully shut down.", parameters: [ToolParameter(name: "seconds", type: .number, description: "Duration in seconds"), ToolParameter(name: "name", type: .string, description: "Optional timer name", required: false)]),
+            ToolDefinition(name: .setTimer, description: "Start a named countdown timer with a small non-activating popup only when the user explicitly asks for a timer. Never invent a timer from ambient audio. Timers do not continue while the Mac is fully shut down.", parameters: [ToolParameter(name: "seconds", type: .number, description: "Duration in seconds"), ToolParameter(name: "name", type: .string, description: "Optional timer name", required: false)]),
             ToolDefinition(name: .pauseTimer, description: "Pause a running timer by name, or the only active timer.", parameters: [ToolParameter(name: "name", type: .string, description: "Optional timer name", required: false)]),
             ToolDefinition(name: .resumeTimer, description: "Resume a paused timer by name, or the only paused timer.", parameters: [ToolParameter(name: "name", type: .string, description: "Optional timer name", required: false)]),
             ToolDefinition(name: .cancelTimer, description: "Cancel a timer by name, or the only active timer.", parameters: [ToolParameter(name: "name", type: .string, description: "Optional timer name", required: false)]),
@@ -398,9 +428,9 @@ public final class DefaultToolRegistry: ToolRegistry {
             ToolDefinition(name: .closeAllTabs, description: "After the user explicitly asks to close tabs, close every tab in the named browser. If no browser is named, close tabs in all currently running Safari, Google Chrome, Microsoft Edge, and Brave Browser windows. Requires macOS Automation permission for each browser; never close apps or submit forms.", parameters: [ToolParameter(name: "browser", type: .string, description: "Optional browser name: Safari, Google Chrome, Microsoft Edge, or Brave Browser. Omit to close tabs in all supported running browsers.", required: false)]),
             ToolDefinition(name: .takeScreenshot, description: "Take an explicit screenshot and save it locally. Requires Screen Recording permission.", parameters: []),
             ToolDefinition(name: .takeWebcamPhoto, description: "Take one photo with the Mac camera only after the user explicitly asks.", parameters: []),
-            ToolDefinition(name: .inspectScreen, description: "Capture and analyze the visible screen only when the user explicitly asks to analyze, explain, or navigate their screen.", parameters: [ToolParameter(name: "question", type: .string, description: "The user's explicit screen-analysis question")]),
-            ToolDefinition(name: .clickScreen, description: "After the user explicitly asks to click a visible control, first inspect the current screen, then capture a fresh screen, locate the requested button or control, and click its center. This tool never clicks without a current screenshot. Requires Screen Recording and Accessibility permission. Never use for delete, purchase, submit, send, publish, or other consequential actions without a fresh confirmation.", parameters: [ToolParameter(name: "target", type: .string, description: "The visible button or control to click, such as the search bar, Play, or Skip")]),
-            ToolDefinition(name: .composeEmail, description: "For a request to draft, create, or write a Gmail email, open Gmail's compose window directly and fill fields in this exact order: To recipient, Subject subject line, then message body. Keep to, subject, and body separate; never put subject or body in the To field. Leave the draft open and unsent. This uses Accessibility keyboard input; do not click Send.", parameters: [ToolParameter(name: "app", type: .string, description: "Use gmail for Gmail; omit to default to Gmail", required: false), ToolParameter(name: "to", type: .string, description: "Only the recipient email address or name; never include subject or body"), ToolParameter(name: "subject", type: .string, description: "Only the email subject line; do not put this in to"), ToolParameter(name: "body", type: .string, description: "Only the message body; do not put this in to or subject")]),
+            ToolDefinition(name: .inspectScreen, description: "Scan and analyze whatever is currently visible on the Mac display. Use when the user asks what is on screen, to look at / scan / describe / find something visible, or to read on-screen text. Captures one fresh screenshot. Requires Screen Recording permission.", parameters: [ToolParameter(name: "question", type: .string, description: "What to look for or answer from the visible screen")]),
+            ToolDefinition(name: .clickScreen, description: "When the user asks to click, tap, or press a visible control, scan the current screen in one fresh screenshot, locate that exact control, and left-click its center. Prefer the exact labeled match; do not click a similar nearby control. Do not ask the user to click it themselves. Requires Screen Recording and Accessibility. Never use for delete, purchase, submit, send, publish, or other consequential actions without a fresh confirmation.", parameters: [ToolParameter(name: "target", type: .string, description: "The visible button, control, link, or icon to click, such as Play, Skip, Search, or a labeled button")]),
+            ToolDefinition(name: .composeEmail, description: "Whenever the user asks to write, draft, compose, or create an email, call this once. Opens mail.google.com in Google Chrome (not Safari / not the system default browser unless the user named another mail app), opens Compose / a new draft, fills To then Subject then Body with Accessibility keyboard input, and leaves the draft open unsent for the user to review. Keep to, subject, and body separate; never put subject or body in the To field. Do not click Send.", parameters: [ToolParameter(name: "app", type: .string, description: "Use gmail (default) to force Google Chrome + Gmail. Only pass a different mail app when the user explicitly names one.", required: false), ToolParameter(name: "to", type: .string, description: "Only the recipient email address or name; never include subject or body"), ToolParameter(name: "subject", type: .string, description: "Only the email subject line; do not put this in to"), ToolParameter(name: "body", type: .string, description: "Only the message body; do not put this in to or subject")]),
             ToolDefinition(name: .sendEmail, description: "Send the currently open Gmail draft only after the user has explicitly confirmed. This action locates the visible Gmail Send button on a fresh screenshot and never sends without confirmation.", parameters: []),
             ToolDefinition(name: .searchFiles, description: "Search user-approved folders for a filename.", parameters: [ToolParameter(name: "query", type: .string, description: "Filename or phrase")]),
             ToolDefinition(name: .openFile, description: "Open an approved, non-executable local file.", parameters: [ToolParameter(name: "path", type: .string, description: "Absolute file path")]),

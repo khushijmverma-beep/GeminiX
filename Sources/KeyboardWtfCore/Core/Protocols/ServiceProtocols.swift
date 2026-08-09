@@ -50,8 +50,20 @@ public protocol OpenAIRealtimeClient: AnyObject {
     /// Starts a new response only after all function-call outputs for the
     /// preceding response have been written to the conversation.
     func requestResponse() async throws
+    /// Optional Live-API activity markers. OpenAI Realtime ignores these.
+    func markUserActivityStart() async throws
+    func markUserActivityEnd() async throws
+    /// While true, microphone audio must not barge into the assistant's turn
+    /// (speaker→mic echo). Gemini drops uploads and echo transcripts; OpenAI ignores.
+    func setAssistantPlaybackActive(_ active: Bool)
     func interrupt() async
     func disconnect() async
+}
+
+public extension OpenAIRealtimeClient {
+    func markUserActivityStart() async throws {}
+    func markUserActivityEnd() async throws {}
+    func setAssistantPlaybackActive(_ active: Bool) {}
 }
 
 public protocol OpenAIResponsesClient: AnyObject {

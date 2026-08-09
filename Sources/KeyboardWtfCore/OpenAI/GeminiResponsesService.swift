@@ -137,7 +137,7 @@ public final class GeminiScreenClickResolver: ScreenClickTargetResolver {
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "systemInstruction": ["parts": [["text": "Locate one visible UI control for the requested click. Return only one JSON object with found (boolean), x and y (numbers from 0.0 to 1.0 from the screenshot top-left), label (string), and confidence (number). Choose the center. If it is not visible, return found false with null coordinates. Never invent a target and do not click anything."]]],
+            "systemInstruction": ["parts": [["text": "Locate exactly one visible UI control matching the requested click. Prefer an exact label/icon match over a merely similar control. Return only one JSON object with found (boolean), x and y (numbers from 0.0 to 1.0 from the screenshot top-left at the control's clickable center), label (string of the visible text or icon name), and confidence (number from 0.0 to 1.0). Use confidence below 0.62 when multiple similar controls exist or the match is uncertain. If it is not clearly visible, return found false with null coordinates. Never invent a target and do not click anything."]]],
             "contents": [["role": "user", "parts": [["text": "Requested control: \(target)"], ["inlineData": ["mimeType": "image/png", "data": data.base64EncodedString()]]]]]
         ])
         let (responseData, response) = try await session.data(for: request)

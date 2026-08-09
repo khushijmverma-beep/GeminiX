@@ -122,7 +122,7 @@ public final class OpenAIScreenClickResolver: ScreenClickTargetResolver {
         let imageURL = "data:image/png;base64,\(data.base64EncodedString())"
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model,
-            "instructions": "You locate one visible UI control for a requested click. Return only one JSON object with found (boolean), x and y (numbers from 0.0 to 1.0 measured from the screenshot's top-left corner), label (string), and confidence (number from 0.0 to 1.0). Choose the center of the requested control. If it is not visible, return found false with null coordinates. Do not click anything. Never invent a target.",
+            "instructions": "Locate exactly one visible UI control matching the requested click. Prefer an exact label/icon match over a merely similar control. Return only one JSON object with found (boolean), x and y (numbers from 0.0 to 1.0 measured from the screenshot's top-left corner at the control's clickable center), label (string of the visible text or icon name), and confidence (number from 0.0 to 1.0). Use confidence below 0.62 when multiple similar controls exist or the match is uncertain. If it is not clearly visible, return found false with null coordinates. Do not click anything. Never invent a target.",
             "input": [["role": "user", "content": [
                 ["type": "input_text", "text": "Requested control: \(target)"],
                 ["type": "input_image", "image_url": imageURL]

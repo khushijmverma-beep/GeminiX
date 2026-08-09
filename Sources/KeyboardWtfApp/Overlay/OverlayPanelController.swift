@@ -91,7 +91,7 @@ private struct AssistantOverlayView: View {
                     Text(snapshot.title).font(.system(size: 19, weight: .semibold)).foregroundStyle(.primary)
                     if snapshot.phase == .confirmationRequired { Button("Confirm", action: confirm).buttonStyle(.borderedProminent).controlSize(.small) }
                 }
-                Text(snapshot.partialTranscript.isEmpty ? snapshot.detail : snapshot.partialTranscript)
+                Text(statusLine(for: snapshot))
                     .font(.system(size: 14, weight: .regular)).foregroundStyle(.secondary).lineLimit(2)
                 if let hint = snapshot.cancelHint { Text(hint).font(.caption).foregroundStyle(.tertiary) }
             }
@@ -169,6 +169,21 @@ private struct AssistantOverlayView: View {
         .accessibilityLabel("\(snapshot.title). \(snapshot.detail)")
         .onChange(of: snapshot.phase) { _, phase in
             if phase == .connecting || phase == .idle || phase.isTerminal { listeningPaused = false; outputMuted = false }
+        }
+    }
+
+    /// Prefer the action status ("Opening up Spotify") while Orisis is acting.
+    private func statusLine(for snapshot: AssistantSnapshot) -> String {
+        switch snapshot.phase {
+        case .thinking, .executing, .connecting:
+            let detail = snapshot.detail
+            // Never surface a stale “Thinking…” label even if an old phrase lingers.
+            if detail.localizedCaseInsensitiveContains("thinking") {
+                return snapshot.partialTranscript.isEmpty ? "Working on it…" : snapshot.partialTranscript
+            }
+            return detail
+        default:
+            return snapshot.partialTranscript.isEmpty ? snapshot.detail : snapshot.partialTranscript
         }
     }
 }

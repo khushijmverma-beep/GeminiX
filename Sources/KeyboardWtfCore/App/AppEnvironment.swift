@@ -111,7 +111,18 @@ public final class AppEnvironment {
             settings: settings,
             browser: browser
         )
-        if settings.settings.launchAtLogin { _ = launchAtLogin.setEnabled(true) }
+        if settings.settings.launchAtLogin {
+            // Always re-register the currently running bundle so a stray candidate
+            // build cannot keep owning the Login Item after an Applications install.
+            _ = launchAtLogin.setEnabled(true)
+        }
+        if Bundle.main.bundlePath.contains("/dist/candidates/") {
+            state.transition(to: AssistantSnapshot(
+                phase: .error,
+                title: "Wrong Orisis copy",
+                detail: "This is a candidate build. Quit it and open ~/Applications/keyboard.wtf.app so permissions stick."
+            ))
+        }
     }
 
     public func testOpenAIConnection() async throws {
